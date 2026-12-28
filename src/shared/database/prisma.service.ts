@@ -115,6 +115,8 @@ export class PrismaService implements OnApplicationShutdown {
           // A joined run nobody awaited could still write, or fail, after this commit.
           if (unit.open > 0)
             throw new Error('A nested run is still running: await it before the work returns');
+          // From here no nested run may join: its rows would commit with this unit, or be lost.
+          unit.settled = true;
           // After a database error the transaction is aborted and COMMIT silently rolls back.
           // This statement then fails (25P02), so the unit rejects instead of resolving.
           await client.$queryRaw`SELECT 1`;

@@ -206,6 +206,25 @@ describe('unit of work', () => {
       expect(await labels()).toEqual([]);
     });
 
+    it('refuses a nested run that starts while the unit is being committed', async () => {
+      await clear();
+      let late: Promise<unknown> = Promise.resolve();
+
+      const result = await uow.run(async () => {
+        await insert('outer');
+        // Fires after the work returned, while the last statement of the unit is on the wire.
+        setImmediate(() => {
+          late = uow.run(() => insert('late-nested'));
+          late.catch(() => undefined);
+        });
+        return 'done';
+      });
+
+      expect(result).toBe('done');
+      await expect(late).rejects.toThrow(/already finished/);
+      expect(await labels()).toEqual(['outer']);
+    });
+
     it('rejects a write that is still running after the run settled', async () => {
       await clear();
       let late: Promise<unknown> = Promise.resolve();

@@ -154,6 +154,20 @@ describe('maskCredentials', () => {
     ['JSON', '{"user":"app","password":"LEAK","port":5432}'],
     ['JSON with a quote and a space inside', '{"password": "LE AK"}'],
     ['an unencoded slash in the username', 'postgresql://us/er:LEAK@db/x'],
+    [
+      'http credentials with an @ later in the path',
+      'https://user:LEAK@registry.npmjs.org/@scope/pkg',
+    ],
+    [
+      'http credentials with an @ later in the query',
+      'https://user:LEAK@api.test/users?email=ana@x.com',
+    ],
+    [
+      'a password of 3,000 characters',
+      `postgresql://app:${'L'.repeat(1_500)}LEAK${'L'.repeat(1_500)}@db/x`,
+    ],
+    ['an object printed by Node', "{ user: 'app', password: 'LEAK', port: 5432 }"],
+    ['an object with quoted keys', "{ 'password': 'LEAK' }"],
   ])('masks %s', (_name, text) => {
     expect(maskCredentials(`failed: ${text} (retrying)`)).not.toContain('LEAK');
   });
@@ -165,6 +179,8 @@ describe('maskCredentials', () => {
     'user ana@example.com tried to log in',
     'Unexpected token } in JSON at position 4',
     'https://example.com:8443/a/b@c',
+    'Unexpected token = in JSON at position 4',
+    'Unexpected token : in JSON',
   ])('keeps ordinary text intact: %s', (text) => {
     expect(maskCredentials(text)).toBe(text);
   });

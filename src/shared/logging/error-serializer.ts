@@ -5,28 +5,50 @@ import type { LogFn, Logger } from 'pino';
 
 const MAX_CAUSE_DEPTH = 3;
 
-// Every quantifier below is bounded: this runs on each logged string, and an unbounded one
+// Everything here is bounded or linear: it runs on each logged string, and an unbounded regex
 // backtracks quadratically on a long input with no match.
-//
-// scheme://userinfo@host, where userinfo runs to the last "@" of the token. A password may hold
-// ":", "/", "#", "?" and "@", and a username "@" or "/", so the userinfo is split at its first ":".
-// For http(s) a "/", "?" or "#" in it means the "@" belongs to the path, not to credentials.
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)(\S{0,1024})@/gi;
-// password=..., "password": "...", ?sslpassword=..., &access_token=...: a query string, a key/value
-// connection string or JSON. The value is quoted (an unclosed quote runs to the end) or runs to
-// the next space or "&". Over-masking beats leaking.
+const MAX_USERINFO = 4_096;
+const SCHEME = /\b[a-z][a-z0-9+.-]{0,30}:\/\//gi;
+// password=..., password = ..., "password": "...", { password: 'x' }, ?sslpassword=...,
+// &access_token=...: a query string, a key/value connection string, JSON or an object printed by
+// Node. The value is quoted (an unclosed quote runs to the end) or runs to the next space or "&".
+// `token` only counts without spaces around "=", so "Unexpected token = in JSON" stays readable.
+// Over-masking beats leaking.
 const SECRET_PAIR =
-  /\b([\w.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key)(?:["']\s*:|\s*=)\s*)("[^"]*"?|'[^']*'?|[^\s&]+)/gi;
+  /\b([\w.-]{0,64}(?:(?:password|passwd|pwd|secret|api[_-]?key)(?:["']\s*:|\s*[=:])|token(?:["']\s*:|=))\s*)("[^"]*"?|'[^']*'?|[^\s&]+)/gi;
 
-function maskUserinfo(match: string, scheme: string, userinfo: string): string {
-  const separator = userinfo.indexOf(':');
-  if (separator < 0) return match;
-  if (/^https?:\/\/$/i.test(scheme) && /[/?#]/.test(userinfo)) return match;
-  return `${scheme}${userinfo.slice(0, separator)}:***@`;
+// scheme://userinfo@host. For http(s) the authority ends at the first "/", "?" or "#", so an "@"
+// further on belongs to the path. For other schemes (databases) a password may hold "/", "?" and
+// "@", so the userinfo runs to the last "@" of the token, within MAX_USERINFO characters. The
+// userinfo is split at its first ":".
+function maskUrlCredentials(text: string): string {
+  return text.replace(/\S+/g, (token) => {
+    const last = token.lastIndexOf('@');
+    if (last < 0) return token;
+    let out = '';
+    let done = 0;
+    for (const match of token.matchAll(SCHEME)) {
+      const start = match.index;
+      const bodyStart = start + match[0].length;
+      if (start < done || bodyStart > last || last - bodyStart > MAX_USERINFO) continue;
+      let at = last;
+      if (/^https?:/i.test(match[0])) {
+        const window = token.slice(bodyStart, bodyStart + MAX_USERINFO + 1);
+        const stop = window.search(/[/?#]/);
+        if (stop >= 0) at = token.lastIndexOf('@', bodyStart + stop - 1);
+      }
+      if (at < bodyStart) continue;
+      const separator = token.indexOf(':', bodyStart);
+      if (separator < 0 || separator > at) continue;
+      out += `${token.slice(done, separator)}:***@`;
+      done = at + 1;
+    }
+    return out + token.slice(done);
+  });
 }
 
 export function maskCredentials(text: string): string {
-  return text.replaceAll(URL_USERINFO, maskUserinfo).replaceAll(SECRET_PAIR, '$1***');
+  return maskUrlCredentials(text).replaceAll(SECRET_PAIR, '$1***');
 }
 
 interface ErrorLike {
