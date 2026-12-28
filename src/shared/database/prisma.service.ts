@@ -3,6 +3,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { Prisma, PrismaClient } from '../../generated/prisma/client.js';
+import { TemporarilyUnavailableError } from '../application/unit-of-work.js';
 import { AppConfig } from '../config/app-config.js';
 
 /** What a repository may call: queries, raw SQL and nested models, but no `$transaction` or `$disconnect`. */
@@ -49,6 +50,39 @@ interface Unit {
   open: number;
 }
 
+/** How far a unit got, which decides what its failure means. */
+interface Progress {
+  /** It had a connection and its transaction was open. */
+  started: boolean;
+  /** Its COMMIT may have been sent. */
+  committing: boolean;
+}
+
+/** `query_canceled`: what a statement cut by `statement_timeout` fails with. */
+const QUERY_CANCELED = '57014';
+
+/**
+ * Whether the unit failed because it waited too long, for a connection or for a lock.
+ *
+ * Prisma gives P2028 to every failure of its transaction API, such as a unit that outlived its
+ * time limit. Only the wait for a connection fails before the work starts, so that tells it apart
+ * without reading the message. A statement cut by `statement_timeout` was, with statements as short
+ * as these, waiting for a lock. Postgres uses the same code when an operator cancels a statement and
+ * only the message differs, in the language of the server; trying again is the right answer there too.
+ *
+ * Never once the COMMIT may be on its way: "try again" would claim that nothing was kept. Prisma
+ * reports a failed COMMIT in another shape today, but this rule must not depend on that.
+ */
+function gaveUpWaiting(error: unknown, { started, committing }: Progress): boolean {
+  if (committing || !(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (!started) return error.code === 'P2028';
+  // The code of Postgres, for raw statements (P2010) and for queries of the ORM (P2039) alike.
+  const { driverAdapterError } = error.meta ?? {};
+  if (!(driverAdapterError instanceof Error)) return false;
+  const cause = driverAdapterError.cause as { originalCode?: unknown } | undefined;
+  return cause?.originalCode === QUERY_CANCELED;
+}
+
 /**
  * The only door to the database. Repositories read `client`, never a root client of their own:
  * inside `UnitOfWork.run` it is the transaction client, so their writes commit or roll back with
@@ -72,6 +106,11 @@ export class PrismaService implements OnApplicationShutdown {
       connectionString: config.databaseUrl,
       connectionTimeoutMillis: limits.connectionTimeoutMs,
       statement_timeout: limits.statementTimeoutMs,
+      // Covers what `statement_timeout` cannot: a transaction with no statement running. If the
+      // network dies without closing the connection, Postgres would keep the transaction and its
+      // locks until TCP notices, which takes hours by default, and nobody could use those accounts.
+      // No live unit is cut short: Prisma ends every one after this same time.
+      idle_in_transaction_session_timeout: limits.transactionTimeoutMs,
       query_timeout: limits.queryTimeoutMs,
       // The Prisma adapter reads a `timestamptz` without its offset, so under any other zone the
       // instant comes back shifted. A statement and not the `options` startup parameter: `options`
@@ -119,8 +158,18 @@ export class PrismaService implements OnApplicationShutdown {
     const joined = this.units.getStore();
     if (joined !== undefined) return this.join(joined, work);
 
+    const progress: Progress = { started: false, committing: false };
+    try {
+      return await this.open(work, progress);
+    } catch (error) {
+      throw gaveUpWaiting(error, progress) ? new TemporarilyUnavailableError(error) : error;
+    }
+  }
+
+  private open<T>(work: () => Promise<T>, progress: Progress): Promise<T> {
     return this.root.$transaction(
       async (client) => {
+        progress.started = true;
         const unit: Unit = { client, settled: false, open: 0 };
         try {
           const result = await this.units.run(unit, work);
@@ -133,6 +182,7 @@ export class PrismaService implements OnApplicationShutdown {
           // After a database error the transaction is aborted and COMMIT silently rolls back.
           // This statement then fails (25P02), so the unit rejects instead of resolving.
           await client.$queryRaw`SELECT 1`;
+          progress.committing = true;
           return result;
         } finally {
           unit.settled = true;

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type SignedUpUser, signUp } from '../support/auth.js';
 import { Bank, NO_RATE_LIMIT } from '../support/bank.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
+import { holdAccount, untilWaiting } from '../support/locks.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 
 /** The pool has 10 connections, so this many requests cannot all have one. */
@@ -104,6 +105,56 @@ describe('money under concurrency', () => {
     const responses = await times(MORE_THAN_THE_POOL, () => bank.deposit(ana, account, 1));
     expect(statuses(responses)).toEqual({ 201: MORE_THAN_THE_POOL });
     expect(await bank.balance(account)).toBe(MORE_THAN_THE_POOL);
+  });
+
+  // Both wait for the account, in a known order. Whoever comes second must see what the first did:
+  // money that entered a closed account could never leave it.
+  describe('a close and a transfer into the account', () => {
+    const inOrder = async (
+      account: string,
+      first: () => PromiseLike<Response>,
+      second: () => PromiseLike<Response>,
+    ): Promise<[Response, Response]> => {
+      const release = await holdAccount(db, account);
+      const one = first().then((res) => res);
+      await untilWaiting(db, 1);
+      const two = second().then((res) => res);
+      await untilWaiting(db, 2);
+      await release();
+      return [await one, await two];
+    };
+
+    it('refuses the transfer when the close came first', async () => {
+      const from = await bank.open(ana, 100);
+      const to = await bank.open(bruno);
+      const [closed, transferred] = await inOrder(
+        to,
+        () => bank.close(bruno, to),
+        () => bank.transfer(ana, from, to, 10),
+      );
+
+      expect(closed.status).toBe(200);
+      expect(transferred.status).toBe(422);
+      expect(transferred.body).toMatchObject({ code: 'ACCOUNT_CLOSED' });
+      expect([await bank.entries(from), await bank.entries(to)]).toEqual([[100], []]);
+    });
+
+    it('refuses the close when the transfer came first', async () => {
+      const from = await bank.open(ana, 100);
+      const to = await bank.open(bruno);
+      const [transferred, closed] = await inOrder(
+        to,
+        () => bank.transfer(ana, from, to, 10),
+        () => bank.close(bruno, to),
+      );
+
+      expect(transferred.status).toBe(201);
+      expect(closed.status).toBe(422);
+      expect(closed.body).toMatchObject({ code: 'ACCOUNT_NOT_EMPTY' });
+      expect([await bank.entries(from), await bank.entries(to)]).toEqual([[100, -10], [10]]);
+      // Still open: the money can leave again.
+      await bank.withdraw(bruno, to, 10).expect(201);
+    });
   });
 
   it('keeps every balance equal to its ledger over a random run of 200 operations', async () => {

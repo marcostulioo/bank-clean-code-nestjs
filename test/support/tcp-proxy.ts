@@ -14,8 +14,15 @@ export interface TcpProxy {
    * client cannot tell the two apart, which is the point. `text` is a whole statement: the wire
    * protocol ends it with a zero byte, so `COMMIT` does not match `READ COMMITTED`. The function
    * returned tells whether it has happened yet.
+   *
+   * When the client then gives up, Postgres sees the connection close, unless `closing` is
+   * `unnoticed`: a host or a network that dies sends no FIN, so the server keeps the session open.
    */
-  loseNext: (what: 'statement' | 'answer', text: string) => () => boolean;
+  loseNext: (
+    what: 'statement' | 'answer',
+    text: string,
+    closing?: 'noticed' | 'unnoticed',
+  ) => () => boolean;
   close: () => Promise<void>;
 }
 
@@ -25,7 +32,11 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
   const open = new Set<Socket>();
   const muted = new WeakSet<Socket>();
   const unanswered = new WeakSet<Socket>();
-  let loss: { what: 'statement' | 'answer'; text: string } | undefined;
+  /** Clients whose close is kept from Postgres. */
+  const abandoned = new WeakSet<Socket>();
+  const upstreams = new Set<Socket>();
+  let loss:
+    { what: 'statement' | 'answer'; text: string; closing: 'noticed' | 'unnoticed' } | undefined;
   let held: (() => void)[] | undefined;
 
   const forward = (from: Socket, to: Socket, chunk: Buffer): void => {
@@ -39,10 +50,13 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
     client.on('close', () => open.delete(client));
     client.on('error', () => undefined);
     const upstream = connect(Number(target.port), target.hostname);
+    upstreams.add(upstream);
+    upstream.on('close', () => upstreams.delete(upstream));
     upstream.on('error', () => undefined);
     client.on('data', (chunk) => {
       if (loss && chunk.includes(loss.text)) {
         (loss.what === 'statement' ? muted : unanswered).add(client);
+        if (loss.closing === 'unnoticed') abandoned.add(client);
         loss = undefined;
       }
       forward(client, upstream, chunk);
@@ -50,7 +64,9 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
     upstream.on('data', (chunk) => {
       if (!unanswered.has(client)) forward(upstream, client, chunk);
     });
-    client.on('close', () => upstream.destroy());
+    client.on('close', () => {
+      if (!abandoned.has(client)) upstream.destroy();
+    });
     upstream.on('close', () => {
       if (!muted.has(client) && !unanswered.has(client)) client.destroy();
     });
@@ -75,13 +91,13 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
       held = undefined;
       for (const write of queued) write();
     },
-    loseNext(what, text) {
-      const armed = { what, text: `${text}\0` };
+    loseNext(what, text, closing = 'noticed') {
+      const armed = { what, text: `${text}\0`, closing };
       loss = armed;
       return () => loss !== armed;
     },
     async close() {
-      for (const socket of open) socket.destroy();
+      for (const socket of [...open, ...upstreams]) socket.destroy();
       await new Promise<void>((resolve) => {
         server.close(() => {
           resolve();

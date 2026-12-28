@@ -1,3 +1,4 @@
+import pg from 'pg';
 import type { TestDatabase } from './postgres.js';
 
 export interface Gate {
@@ -27,3 +28,21 @@ export async function untilWaiting(db: TestDatabase, count = 1): Promise<void> {
   }
   throw new Error(`Never saw ${String(count)} statements waiting for a lock`);
 }
+
+/**
+ * Runs a statement that takes a lock, in a session of its own that the app's limits do not reach.
+ * The function returned releases the lock.
+ */
+export async function holdLock(db: TestDatabase, statement: string): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: db.url });
+  // A test that fails before it releases leaves this session to the drop of its database.
+  client.on('error', () => undefined);
+  await client.connect();
+  await client.query('BEGIN');
+  await client.query(statement);
+  return () => client.end();
+}
+
+/** Locks one account row, as a movement on it does. */
+export const holdAccount = (db: TestDatabase, id: string): Promise<() => Promise<void>> =>
+  holdLock(db, `SELECT 1 FROM accounts WHERE id = '${id}' FOR UPDATE`);

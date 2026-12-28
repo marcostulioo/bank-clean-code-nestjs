@@ -49,7 +49,7 @@ describe('statement query', () => {
     expect(statementQuerySchema.parse({ limit }).limit).toBe(expected);
   });
 
-  it.each(['0', '101', '-1', '1.5', '', 'ten', '1e1', ' 5', ['1', '2']])(
+  it.each(['0', '101', '-1', '1.5', '', 'ten', '1e1', ' 5', '0x5', '5\n', ['1', '2'], ['5']])(
     'refuses a limit of %j',
     (limit) => {
       expect(statementQuerySchema.safeParse({ limit }).success).toBe(false);

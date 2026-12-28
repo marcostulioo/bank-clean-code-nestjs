@@ -36,14 +36,19 @@ function decodeCursor(cursor: string): bigint | undefined {
   return sequence <= MAX_SEQUENCE && encodeCursor(sequence) === cursor ? sequence : undefined;
 }
 
+const LIMIT_RANGE = { minimum: 1, maximum: 100 };
+
 export const statementQuerySchema = z.strictObject({
+  // A query string is text, and only plain digits count as a number: coercion alone would take
+  // ' 5' and '1e1'. OpenAPI would show the text, so `meta` names the integer it stands for. For the
+  // same reason the digits are checked with `refine` (`regex` adds a pattern) and converted without
+  // `transform` (Zod documents no default for a schema that has one).
   limit: z
     .string()
-    .regex(/^\d{1,3}$/, 'must be a whole number')
-    .transform(Number)
-    .pipe(z.int().min(1).max(100))
+    .refine((text) => /^\d{1,3}$/.test(text), 'must be a whole number')
+    .pipe(z.coerce.number<string>().int().min(LIMIT_RANGE.minimum).max(LIMIT_RANGE.maximum))
     .default(20)
-    .meta({ description: 'Entries per page: 1 to 100, 20 by default' }),
+    .meta({ type: 'integer', ...LIMIT_RANGE, description: 'Entries per page' }),
   cursor: z
     .string()
     .transform((value, ctx) => {

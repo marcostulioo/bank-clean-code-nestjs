@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AccountRepository } from '../../src/modules/accounts/contract.js';
 import { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
@@ -447,6 +448,23 @@ describe('transactions', () => {
       const res = await bank.get(ana, `${account}/statement?${query}`);
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    });
+  });
+
+  it('documents limit as the integer that clients send', async () => {
+    const res = await request(testApp.app.getHttpServer()).get('/docs-json').expect(200);
+    const { paths } = res.body as { paths: Record<string, { get: { parameters: object[] } }> };
+    const limit = paths['/v1/accounts/{id}/statement']?.get.parameters.find(
+      (parameter) => (parameter as { name: string }).name === 'limit',
+    );
+    const description = 'Entries per page';
+    // Compared whole: a pattern for text next to the integer would contradict it.
+    expect(limit).toEqual({
+      name: 'limit',
+      in: 'query',
+      required: false,
+      description,
+      schema: { type: 'integer', minimum: 1, maximum: 100, default: 20, description },
     });
   });
 

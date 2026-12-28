@@ -77,6 +77,12 @@ export class Bank {
     return id;
   }
 
+  close(user: Caller, accountId: string): request.Test {
+    return request(this.testApp.app.getHttpServer())
+      .post(`/v1/accounts/${accountId}/close`)
+      .set('Authorization', `Bearer ${user.accessToken}`);
+  }
+
   async balance(accountId: string): Promise<number> {
     const [row] = await this.db.query(
       `SELECT balance_cents FROM accounts WHERE id = '${accountId}'`,

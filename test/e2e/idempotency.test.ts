@@ -11,7 +11,7 @@ import {
 import { type SignedUpUser, signUp } from '../support/auth.js';
 import { Bank, NO_RATE_LIMIT } from '../support/bank.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
-import { gate, untilWaiting } from '../support/locks.js';
+import { gate, holdAccount, untilWaiting } from '../support/locks.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 import { type TcpProxy, startTcpProxy } from '../support/tcp-proxy.js';
 
@@ -293,6 +293,61 @@ describe('idempotency', () => {
       expect(second.headers[REPLAYED]).toBeUndefined();
       expect(await bank.entries(account)).toEqual([100]);
     });
+
+    it('answers 422 to a different request that waited, and tells it nothing of the first', async () => {
+      const account = await bank.open(ana, 100);
+      const key = randomUUID();
+      const release = await holdAccount(db, account);
+      const winner = bank.deposit(ana, account, 11, key).then((res) => res);
+      await untilWaiting(db, 1);
+      const loser = bank.withdraw(ana, account, 22, key).then((res) => res);
+      await untilWaiting(db, 2);
+      await release();
+
+      const first = await winner;
+      expect(first.status).toBe(201);
+      expectReused(await loser);
+      const { transactionId } = first.body as { transactionId: string };
+      expect((await loser).text).not.toContain(transactionId);
+      expect(await bank.entries(account)).toEqual([100, 11]);
+    });
+
+    it('leaves the key to those that wait when the first ends in a domain error', async () => {
+      const account = await bank.open(ana, 100);
+      const key = randomUUID();
+      const release = await holdAccount(db, account);
+      const refused = bank.withdraw(ana, account, 500, key).then((res) => res);
+      await untilWaiting(db, 1);
+      const waiting = Array.from({ length: 3 }, () =>
+        bank.deposit(ana, account, 7, key).then((res) => res),
+      );
+      await untilWaiting(db, 4);
+      await release();
+
+      expect((await refused).body).toMatchObject({ status: 422, code: 'INSUFFICIENT_FUNDS' });
+      const responses = await Promise.all(waiting);
+      expect(responses.map(({ status }) => status)).toEqual([201, 201, 201]);
+      expect(responses.filter(({ headers }) => headers[REPLAYED] === 'true')).toHaveLength(2);
+      expect(await bank.entries(account)).toEqual([100, 7]);
+    });
+
+    it('gives a waiting duplicate of a refused request its own refusal, and stores neither', async () => {
+      const account = await bank.open(ana, 100);
+      const key = randomUUID();
+      const release = await holdAccount(db, account);
+      const first = bank.withdraw(ana, account, 500, key).then((res) => res);
+      await untilWaiting(db, 1);
+      const second = bank.withdraw(ana, account, 500, key).then((res) => res);
+      await untilWaiting(db, 2);
+      await release();
+
+      for (const res of [await first, await second]) {
+        expect(res.body).toMatchObject({ status: 422, code: 'INSUFFICIENT_FUNDS' });
+        expect(res.headers[REPLAYED]).toBeUndefined();
+      }
+      expect(await db.query(`SELECT 1 FROM idempotency_records WHERE key = '${key}'`)).toEqual([]);
+      expect(await bank.entries(account)).toEqual([100]);
+    });
   });
 });
 
@@ -357,4 +412,161 @@ describe('a COMMIT that times out', () => {
       expect(await bank.inconsistencies()).toEqual([]);
     },
   );
+});
+
+// The network dies without closing anything: Postgres keeps the session, its transaction and the
+// locks of that transaction, and hears nothing more. The limits keep the proportions of the default.
+describe('a COMMIT lost together with its connection', () => {
+  let db: TestDatabase;
+  let proxy: TcpProxy;
+  let testApp: TestApp;
+  let bank: Bank;
+  let ana: SignedUpUser;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    proxy = await startTcpProxy(db.url);
+    testApp = await createTestApp(
+      { databaseUrl: proxy.url, rateLimit: NO_RATE_LIMIT },
+      {
+        overrides: [
+          {
+            token: DATABASE_LIMITS,
+            value: {
+              ...DEFAULT_DATABASE_LIMITS,
+              transactionTimeoutMs: 3_000,
+              statementTimeoutMs: 2_700,
+              queryTimeoutMs: 3_000,
+            },
+          },
+        ],
+      },
+    );
+    await testApp.app.listen(0);
+    bank = new Bank(testApp, db);
+    ana = await signUp(testApp.app);
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+    await proxy.close();
+    await db.drop();
+  });
+
+  it('releases the account and the key, so the retry and other requests go through', async () => {
+    const account = await bank.open(ana);
+    const key = randomUUID();
+    const commitWasLost = proxy.loseNext('statement', 'COMMIT', 'unnoticed');
+
+    const first = await bank.deposit(ana, account, 100, key);
+    expect(first.status).toBe(500);
+    expect(commitWasLost()).toBe(true);
+
+    const [retry, other] = await Promise.all([
+      bank.deposit(ana, account, 100, key),
+      bank.deposit(ana, account, 7),
+    ]);
+    expect([retry.status, other.status]).toEqual([201, 201]);
+    expect(retry.headers[REPLAYED]).toBeUndefined();
+    expect((await bank.entries(account)).sort((a, b) => a - b)).toEqual([7, 100]);
+    expect(await bank.balance(account)).toBe(107);
+
+    expectReplayOf(retry, await bank.deposit(ana, account, 100, key));
+    expect(await bank.inconsistencies()).toEqual([]);
+  });
+});
+
+describe('a request that waited too long', () => {
+  let db: TestDatabase;
+  let testApp: TestApp;
+  let bank: Bank;
+  let ana: SignedUpUser;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    testApp = await createTestApp(
+      { databaseUrl: db.url, rateLimit: NO_RATE_LIMIT },
+      {
+        overrides: [
+          {
+            token: DATABASE_LIMITS,
+            value: {
+              ...DEFAULT_DATABASE_LIMITS,
+              transactionMaxWaitMs: 500,
+              statementTimeoutMs: 700,
+            },
+          },
+        ],
+      },
+    );
+    await testApp.app.listen(0);
+    bank = new Bank(testApp, db);
+    ana = await signUp(testApp.app);
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+    await db.drop();
+  });
+
+  const expectBusy = (res: Response): void => {
+    expect(res.status).toBe(503);
+    expect(res.headers['content-type']).toMatch(/^application\/problem\+json/);
+    expect(res.headers['retry-after']).toMatch(/^[1-9]\d*$/);
+    expect(res.body).toEqual({
+      type: 'about:blank',
+      title: 'Service Unavailable',
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      detail: 'The service is temporarily unavailable, try again later',
+      requestId: res.headers['x-request-id'],
+    });
+  };
+  /** The log line of the request, where the operator finds the reason the client is not told. */
+  const logged = (res: Response): string | undefined =>
+    testApp
+      .logLines()
+      .find(
+        (line) => line.includes('"level":50') && line.includes(String(res.headers['x-request-id'])),
+      );
+
+  it('for a locked account gets 503, and the retry with its key does the work once', async () => {
+    const account = await bank.open(ana);
+    const key = randomUUID();
+    const release = await holdAccount(db, account);
+
+    const refused = await bank.deposit(ana, account, 100, key);
+    expectBusy(refused);
+    expect(logged(refused)).toContain('57014');
+    expect(await bank.entries(account)).toEqual([]);
+
+    await release();
+    const retry = await bank.deposit(ana, account, 100, key);
+    expect(retry.status).toBe(201);
+    expect(retry.headers[REPLAYED]).toBeUndefined();
+    expect(await bank.entries(account)).toEqual([100]);
+  });
+
+  it('for a connection of the pool gets 503 as well', async () => {
+    const account = await bank.open(ana);
+    const key = randomUUID();
+    const holding = gate();
+    const started = Array.from({ length: 10 }, gate);
+    const units = started.map((unit) =>
+      testApp.app.get(UnitOfWork).run(async () => {
+        unit.open();
+        await holding.closed;
+      }),
+    );
+    await Promise.all(started.map(({ closed }) => closed));
+
+    const refused = await bank.deposit(ana, account, 100, key);
+    holding.open();
+    await Promise.all(units);
+
+    expectBusy(refused);
+    expect(logged(refused)).toContain('P2028');
+    expect((await bank.deposit(ana, account, 100, key)).status).toBe(201);
+    expect(await bank.entries(account)).toEqual([100]);
+  });
 });

@@ -3,6 +3,7 @@ import { Socket } from 'node:net';
 import { ForbiddenException, HttpException, NotFoundException } from '@nestjs/common';
 import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TemporarilyUnavailableError } from '../../../../src/shared/application/unit-of-work.js';
 import { DomainError, type ErrorKind } from '../../../../src/shared/domain/domain-error.js';
 import { ProblemDetailsFilter } from '../../../../src/shared/http/problem-details.filter.js';
 import { RequestValidationError } from '../../../../src/shared/http/zod-types.js';
@@ -186,6 +187,29 @@ describe('ProblemDetailsFilter', () => {
     expect(logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ err: cause, requestId: REQUEST_ID }),
     );
+  });
+
+  it('answers 503 with Retry-After when the work can be tried again, and logs the cause', () => {
+    const error = new TemporarilyUnavailableError(new Error('lock on db.internal hunter2'));
+    const sent = respondTo(error);
+
+    expect(sent?.status).toBe(503);
+    expect(sent?.body).toEqual({
+      type: 'about:blank',
+      title: 'Service Unavailable',
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      detail: 'The service is temporarily unavailable, try again later',
+      requestId: REQUEST_ID,
+    });
+    expect(lastRes.getHeader('retry-after')).toBe('5');
+    expect(logger.error).toHaveBeenCalledWith({ err: error, requestId: REQUEST_ID });
+
+    // Only there: for another failure nothing says that trying again would help.
+    respondTo(new HttpException('down', 503));
+    expect(lastRes.getHeader('retry-after')).toBeUndefined();
+    respondTo(new Error('boom'));
+    expect(lastRes.getHeader('retry-after')).toBeUndefined();
   });
 
   it('treats a thrown non-error value as unknown too', () => {

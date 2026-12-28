@@ -1,6 +1,7 @@
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { LoggerService } from '@nestjs/common';
 import type { ServerResponse } from 'node:http';
+import { TemporarilyUnavailableError } from '../application/unit-of-work.js';
 import { DomainError } from '../domain/domain-error.js';
 import {
   KIND_STATUS,
@@ -15,6 +16,14 @@ import { RequestValidationError } from './zod-types.js';
 type Problem = Pick<ProblemDetails, 'status' | 'code' | 'detail' | 'errors'>;
 
 const UNEXPECTED: Problem = { status: 500, code: 'INTERNAL_ERROR', detail: 'Unexpected error' };
+
+const TRY_AGAIN: Problem = {
+  status: 503,
+  code: codeFor(503),
+  detail: 'The service is temporarily unavailable, try again later',
+};
+// The request already waited for seconds, so whatever it waited for is unlikely to be free at once.
+const RETRY_AFTER_SECONDS = 5;
 
 // The message of a library is never sent: V8 quotes the input it could not parse, so malformed JSON
 // would echo a password or a token. Errors of the body parser carry one of these types.
@@ -55,6 +64,7 @@ function toProblem(exception: unknown): Problem {
       errors: [...exception.issues],
     };
   }
+  if (exception instanceof TemporarilyUnavailableError) return TRY_AGAIN;
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
     const { cause } = exception;
@@ -109,6 +119,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     res.setHeader('Content-Type', PROBLEM_CONTENT_TYPE);
     // RFC 9110 requires a 401 to name the scheme that would be accepted.
     if (problem.status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+    if (problem === TRY_AGAIN) res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
     res.end(JSON.stringify(body));
   }
 }

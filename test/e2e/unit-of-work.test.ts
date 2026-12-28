@@ -1,11 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
+import {
+  TemporarilyUnavailableError,
+  UnitOfWork,
+} from '../../src/shared/application/unit-of-work.js';
 import {
   DATABASE_LIMITS,
   DEFAULT_DATABASE_LIMITS,
   PrismaService,
 } from '../../src/shared/database/prisma.service.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
+import { gate, holdLock } from '../support/locks.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 import { startTcpProxy } from '../support/tcp-proxy.js';
 
@@ -374,6 +378,7 @@ describe('unit of work limits', () => {
             token: DATABASE_LIMITS,
             value: {
               ...DEFAULT_DATABASE_LIMITS,
+              transactionMaxWaitMs: 500,
               transactionTimeoutMs: 1_000,
               statementTimeoutMs: 500,
               queryTimeoutMs: 1_500,
@@ -405,7 +410,8 @@ describe('unit of work limits', () => {
         await pause(1_500);
         await insert('after');
       }),
-    ).rejects.toThrow();
+      // Prisma uses this code for the wait for a connection too, which is a different failure.
+    ).rejects.toMatchObject({ code: 'P2028' });
 
     expect(await labels()).toEqual([]);
   });
@@ -426,6 +432,63 @@ describe('unit of work limits', () => {
     await holder;
   });
 
+  // What the caller may do next depends on it: nothing was written, so the work can run again.
+  describe('gives up with TemporarilyUnavailableError and the cause', () => {
+    it('when a raw statement or a query of the ORM waits too long for a lock', async () => {
+      const release = await holdLock(db, 'LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+      const errors = await Promise.all([
+        uow.run(() => prisma.client.$queryRaw`SELECT 1 FROM users`).catch((e: unknown) => e),
+        uow.run(() => prisma.client.user.findMany()).catch((e: unknown) => e),
+        // Nested, it is still translated once.
+        uow.run(() => uow.run(() => prisma.client.user.findMany())).catch((e: unknown) => e),
+      ]);
+      await release();
+
+      for (const error of errors) {
+        expect(error).toBeInstanceOf(TemporarilyUnavailableError);
+        expect(error).toMatchObject({
+          cause: { message: expect.stringContaining('57014') as string },
+        });
+      }
+    });
+
+    it('when no connection is free in time', async () => {
+      const holding = gate();
+      const started = Array.from({ length: 10 }, gate);
+      const units = started.map((unit) =>
+        uow.run(async () => {
+          unit.open();
+          await holding.closed;
+        }),
+      );
+      await Promise.all(started.map(({ closed }) => closed));
+      let ran = false;
+
+      const late = uow.run(() => {
+        ran = true;
+        return Promise.resolve();
+      });
+      await expect(late).rejects.toBeInstanceOf(TemporarilyUnavailableError);
+      await expect(late).rejects.toMatchObject({ cause: { code: 'P2028' } });
+      expect(ran).toBe(false);
+      holding.open();
+      await Promise.all(units);
+    });
+  });
+
+  it('does not call a COMMIT that failed temporary, whatever its code', async () => {
+    // The deferred trigger runs inside COMMIT, so the statement that fails is the COMMIT itself.
+    await db.query(`
+      CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'cut in COMMIT' USING ERRCODE = '57014'; END $$;
+      CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON note
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()`);
+    const failed = uow.run(() => insert('uncertain'));
+    await expect(failed).rejects.toThrow('cut in COMMIT');
+    await expect(failed).rejects.not.toBeInstanceOf(TemporarilyUnavailableError);
+    await db.query('DROP TRIGGER fail_commit ON note; DROP FUNCTION fail_commit()');
+  });
+
   it('rolls back when the connection is killed during the work', async () => {
     await db.query('TRUNCATE note');
 
@@ -441,6 +504,61 @@ describe('unit of work limits', () => {
     ).rejects.toThrow();
 
     expect(await labels()).toEqual([]);
+  });
+
+  // A connection that dies emits `error` on its own. Without a listener that ends the process, so
+  // vitest would report it as an unhandled error and fail this file.
+  describe('when Postgres closes connections by itself', () => {
+    const POOL_SIZE = 10;
+    const useWholePool = (work: () => Promise<unknown>): Promise<unknown> =>
+      Promise.all(Array.from({ length: POOL_SIZE }, () => uow.run(work)));
+    const pid = async (): Promise<number> => {
+      const rows = await prisma.client.$queryRaw<{ pid: number }[]>`
+        SELECT pg_backend_pid() AS pid, pg_sleep(0.1)::text`;
+      return rows[0]?.pid ?? 0;
+    };
+    const kill = (): Promise<unknown> =>
+      db.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()',
+      );
+
+    it('drops the idle ones and opens new ones', async () => {
+      const before = new Set<number>();
+      await useWholePool(async () => before.add(await pid()));
+      expect(before.size).toBe(POOL_SIZE);
+
+      await kill();
+      await pause(200);
+
+      const after = new Set<number>();
+      await useWholePool(async () => after.add(await pid()));
+      expect(after.size).toBe(POOL_SIZE);
+      expect([...after].filter((id) => before.has(id))).toEqual([]);
+    });
+
+    it('drops the ones that units were using, idle in their transaction', async () => {
+      const before = new Set<number>();
+      const outcomes = Promise.allSettled(
+        Array.from({ length: POOL_SIZE }, () =>
+          uow.run(async () => {
+            before.add(await pid());
+            // Longer than the server lets a transaction sit idle, shorter than the test.
+            await pause(1_500);
+            await pid();
+          }),
+        ),
+      );
+      await pause(400);
+      await kill();
+      expect((await outcomes).map(({ status }) => status)).toEqual(
+        Array(POOL_SIZE).fill('rejected'),
+      );
+
+      const after = new Set<number>();
+      await useWholePool(async () => after.add(await pid()));
+      expect(after.size).toBe(POOL_SIZE);
+      expect([...after].filter((id) => before.has(id))).toEqual([]);
+    });
   });
 });
 
