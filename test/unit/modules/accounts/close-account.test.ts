@@ -61,6 +61,19 @@ describe('CloseAccount', () => {
     expect(await stored()).toMatchObject({ status: 'open' });
   });
 
+  it('does not lock a row that is not the caller own', async () => {
+    await seed();
+    await expect(closeAccount.execute({ accountId: ID, userId: STRANGER })).rejects.toMatchObject({
+      code: 'ACCOUNT_NOT_FOUND',
+    });
+    await expect(
+      closeAccount.execute({ accountId: MISSING, userId: STRANGER }),
+    ).rejects.toMatchObject({
+      code: 'ACCOUNT_NOT_FOUND',
+    });
+    expect(accounts.locks).toEqual([]);
+  });
+
   it('refuses an account that holds money and leaves it open', async () => {
     await seed(100n);
     await expect(closeAccount.execute({ accountId: ID, userId: OWNER })).rejects.toMatchObject({

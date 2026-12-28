@@ -1,11 +1,14 @@
 import type { Account } from '../../domain/account.js';
 
 export abstract class AccountRepository {
-  /** Stores a new account. */
+  /** Stores a new account. Throws `OwnerNotFoundError` when the owner no longer exists. */
   abstract add(account: Account): Promise<void>;
   /**
    * Writes what can change after opening: status, balance and closing time. Throws when the row
    * does not exist, so a bug cannot lose a write silently.
+   *
+   * Runs only inside `UnitOfWork.run`, and the account must come from `lockByIds` in that unit:
+   * saved after a plain `findById`, a concurrent update would be overwritten without a trace.
    */
   abstract save(account: Account): Promise<void>;
   /** Reads without locking: fine to show an account, never to decide a balance change. */

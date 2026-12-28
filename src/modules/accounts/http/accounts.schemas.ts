@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
-export const accountIdSchema = z.uuid();
+/**
+ * A path parameter naming an account, lowercased: ids come back from the database in lowercase, so
+ * a comparison with the raw parameter would miss an uppercase one. Exported by `index.ts` for the
+ * routes of other modules that take an account id.
+ */
+export const accountIdSchema = z.uuid().toLowerCase();
 
 export const accountResponseSchema = z.object({
   id: z.uuid(),
@@ -11,6 +16,8 @@ export const accountResponseSchema = z.object({
   closedAt: z.iso.datetime().nullable(),
 });
 
-export const accountListResponseSchema = z.array(accountResponseSchema);
+// An object, not a bare array, so a cursor can be added later without breaking clients.
+export const accountListResponseSchema = z.object({ items: z.array(accountResponseSchema) });
 
 export type AccountResponse = z.infer<typeof accountResponseSchema>;
+export type AccountListResponse = z.infer<typeof accountListResponseSchema>;

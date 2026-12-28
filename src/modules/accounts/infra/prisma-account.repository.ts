@@ -3,6 +3,7 @@ import { Prisma, type Account as AccountRow } from '../../../generated/prisma/cl
 import { PrismaService } from '../../../shared/database/prisma.service.js';
 import { AccountRepository } from '../application/ports/account.repository.js';
 import { Account } from '../domain/account.js';
+import { OwnerNotFoundError } from '../domain/errors.js';
 
 /** What `SELECT ... FOR UPDATE` returns: the column names of the table, not Prisma's field names. */
 interface LockedRow {
@@ -22,14 +23,20 @@ export class PrismaAccountRepository extends AccountRepository {
 
   async add(account: Account): Promise<void> {
     const { id, ownerId, status, balanceCents, createdAt, closedAt } = account.snapshot();
-    await this.prisma.client.account.create({
-      data: { id, ownerId, status, balanceCents, createdAt, closedAt },
-    });
+    try {
+      await this.prisma.client.account.create({
+        data: { id, ownerId, status, balanceCents, createdAt, closedAt },
+      });
+    } catch (error) {
+      if (isOwnerForeignKeyViolation(error)) throw new OwnerNotFoundError();
+      throw error;
+    }
   }
 
   async save(account: Account): Promise<void> {
     const { id, status, balanceCents, closedAt } = account.snapshot();
-    const { count } = await this.prisma.client.account.updateMany({
+    // `transaction`: a save outside a unit would follow an unlocked read and lose concurrent updates.
+    const { count } = await this.prisma.transaction.account.updateMany({
       where: { id },
       data: { status, balanceCents, closedAt },
     });
@@ -73,4 +80,16 @@ export class PrismaAccountRepository extends AccountRepository {
       }),
     );
   }
+}
+
+const FOREIGN_KEY_VIOLATION = 'P2003';
+const OWNER_CONSTRAINT = 'accounts_owner_id_fkey';
+
+/** Only the owner column: any other foreign key error is a bug and must stay a 500. */
+function isOwnerForeignKeyViolation(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === FOREIGN_KEY_VIOLATION &&
+    JSON.stringify(error.meta ?? {}).includes(OWNER_CONSTRAINT)
+  );
 }

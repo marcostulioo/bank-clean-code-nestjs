@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Account, AccountRepository } from '../../src/modules/accounts/contract.js';
 import { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
+import { PrismaService } from '../../src/shared/database/prisma.service.js';
 import { Money } from '../../src/shared/domain/money.js';
 import { signUp } from '../support/auth.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
@@ -17,6 +18,10 @@ interface AccountBody {
   balanceInCents: number;
   createdAt: string;
   closedAt: string | null;
+}
+
+interface ListBody {
+  items: AccountBody[];
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,8 +41,13 @@ describe('accounts', () => {
   const withoutRequestId = (body: object): object =>
     Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'requestId'));
 
+  const databaseName = async (): Promise<string> =>
+    String((await db.query('SELECT current_database() AS name'))[0]?.['name']);
+
   beforeAll(async () => {
     db = await createTestDatabase();
+    // Not UTC on purpose: every timestamp test below then fails if the app trusts the server zone.
+    await db.query(`ALTER DATABASE "${await databaseName()}" SET timezone = 'America/Sao_Paulo'`);
     testApp = await createTestApp({ databaseUrl: db.url, rateLimit: NO_RATE_LIMIT });
     ana = await signUp(testApp.app);
     bruno = await signUp(testApp.app);
@@ -66,6 +76,17 @@ describe('accounts', () => {
       expect(row?.['owner_id']).toBe(ana.userId);
     });
 
+    it('answers 401 when the token belongs to a user that no longer exists', async () => {
+      const gone = await signUp(testApp.app);
+      await db.query(`DELETE FROM users WHERE id = '${gone.userId}'`);
+
+      const res = await http().post('/v1/accounts').set(as(gone));
+
+      expect(res.status).toBe(401);
+      expect(res.body).toMatchObject({ code: 'INVALID_ACCESS_TOKEN' });
+      expect(res.headers['www-authenticate']).toBe('Bearer');
+    });
+
     it('needs a token', async () => {
       const res = await http().post('/v1/accounts');
       expect(res.status).toBe(401);
@@ -82,7 +103,7 @@ describe('accounts', () => {
       const res = await http().get('/v1/accounts').set(as(user));
 
       expect(res.status).toBe(200);
-      expect((res.body as AccountBody[]).map(({ id }) => id).sort()).toEqual(
+      expect((res.body as ListBody).items.map(({ id }) => id).sort()).toEqual(
         mine.map(({ id }) => id).sort(),
       );
     });
@@ -102,14 +123,14 @@ describe('accounts', () => {
 
       const res = await http().get('/v1/accounts').set(as(user));
 
-      expect((res.body as AccountBody[]).map(({ id }) => id)).toEqual([early, ...ids]);
+      expect((res.body as ListBody).items.map(({ id }) => id)).toEqual([early, ...ids]);
     });
 
     it('returns an empty list for a user without accounts', async () => {
       const user = await signUp(testApp.app);
       const res = await http().get('/v1/accounts').set(as(user));
       expect(res.status).toBe(200);
-      expect(res.body).toEqual([]);
+      expect(res.body).toEqual({ items: [] });
     });
   });
 
@@ -145,6 +166,36 @@ describe('accounts', () => {
       }
     });
 
+    it('accepts an uppercase id and finds the same account', async () => {
+      const created = await open();
+      const res = await http().get(`/v1/accounts/${created.id.toUpperCase()}`).set(as(ana));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(created);
+      const closed = await http()
+        .post(`/v1/accounts/${created.id.toUpperCase()}/close`)
+        .set(as(ana));
+      expect(closed.status).toBe(200);
+    });
+
+    it('reads a timestamp as the instant that was stored, whatever zone the database uses', async () => {
+      const id = randomUUID();
+      await db.query(
+        `INSERT INTO accounts (id, owner_id, status, balance_cents, created_at)
+         VALUES ('${id}', '${ana.userId}', 'open', 0, '2026-03-01T10:00:00.000Z')`,
+      );
+      const res = await http().get(`/v1/accounts/${id}`).set(as(ana));
+      expect((res.body as AccountBody).createdAt).toBe('2026-03-01T10:00:00.000Z');
+    });
+
+    it('stores a timestamp as the instant that was written, whatever zone the database uses', async () => {
+      const created = await open();
+      const [row] = await db.query(
+        `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS utc
+         FROM accounts WHERE id = '${created.id}'`,
+      );
+      expect(row?.['utc']).toBe(created.createdAt);
+    });
+
     it('returns the largest balance exactly, as a JSON number', async () => {
       const created = await open();
       await setBalance(created.id, MAX);
@@ -154,7 +205,7 @@ describe('accounts', () => {
 
       expect((one.body as AccountBody).balanceInCents).toBe(Number.MAX_SAFE_INTEGER);
       expect(one.text).toContain('"balanceInCents":9007199254740991');
-      const listed = (all.body as AccountBody[]).find(({ id }) => id === created.id);
+      const listed = (all.body as ListBody).items.find(({ id }) => id === created.id);
       expect(listed?.balanceInCents).toBe(Number.MAX_SAFE_INTEGER);
     });
   });
@@ -305,6 +356,57 @@ describe('accounts', () => {
       expect(await uow.run(() => accounts.lockByIds([]))).toEqual([]);
     });
 
+    it('takes the locks in ascending id order, not only returns the rows in it', async () => {
+      const [low, mid, high] = [1, 2, 3].map(
+        (n) => `dddddddd-0000-4000-8000-00000000000${String(n)}`,
+      ) as [string, string, string];
+      // Inserted high first: a plain scan would lock in that order.
+      for (const id of [high, mid, low])
+        await accounts.add(Account.open({ id, ownerId: ana.userId, now: new Date() }));
+      const holding = gate();
+      const held = gate();
+      const holder = uow.run(async () => {
+        await accounts.lockByIds([mid]);
+        held.open();
+        await holding.closed;
+      });
+      await held.closed;
+
+      const waiter = uow.run(() => accounts.lockByIds([high, mid, low]));
+      await waitUntilSomeoneWaits();
+      // The waiter is stuck on `mid`. `SKIP LOCKED` shows which of the others it already holds.
+      const free = await db.query(
+        `SELECT id FROM accounts WHERE id IN ('${low}', '${high}') FOR UPDATE SKIP LOCKED`,
+      );
+      expect(free.map((row) => row['id'] as string)).toEqual([high]);
+
+      holding.open();
+      await holder;
+      await expect(waiter).resolves.toHaveLength(3);
+    });
+
+    it('does not make a stranger wait for a row that someone else holds', async () => {
+      const created = await open();
+      const holding = gate();
+      const held = gate();
+      const holder = uow.run(async () => {
+        await accounts.lockByIds([created.id]);
+        held.open();
+        await holding.closed;
+      });
+      await held.closed;
+
+      const started = Date.now();
+      const res = await http().post(`/v1/accounts/${created.id}/close`).set(as(bruno));
+      const elapsed = Date.now() - started;
+
+      expect(res.status).toBe(404);
+      expect(res.body).toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
+      expect(elapsed).toBeLessThan(1_000);
+      holding.open();
+      await holder;
+    });
+
     it('makes a second unit wait for the first, and then show what the first committed', async () => {
       const id = await create();
       const holding = gate();
@@ -369,24 +471,47 @@ describe('accounts', () => {
   });
 
   describe('save', () => {
+    let accounts: AccountRepository;
+    let uow: UnitOfWork;
+    let prisma: PrismaService;
+
+    beforeAll(() => {
+      accounts = testApp.app.get(AccountRepository);
+      uow = testApp.app.get(UnitOfWork);
+      prisma = testApp.app.get(PrismaService);
+    });
+
     it('fails loudly when the row does not exist', async () => {
-      const accounts = testApp.app.get(AccountRepository);
       const ghost = Account.open({ id: randomUUID(), ownerId: ana.userId, now: new Date() });
-      await expect(accounts.save(ghost)).rejects.toThrow(/does not exist/);
+      await expect(uow.run(() => accounts.save(ghost))).rejects.toThrow(/does not exist/);
+    });
+
+    it('refuses to run outside a unit of work, where a read-modify-write loses updates', async () => {
+      const created = await open();
+      const account = await accounts.findById(created.id);
+      account?.credit(Money.ofCents(1n));
+      if (account) await expect(accounts.save(account)).rejects.toThrow(/inside UnitOfWork\.run/);
     });
 
     it('writes status, balance and closing time, and nothing else', async () => {
-      const accounts = testApp.app.get(AccountRepository);
       const created = await open();
-      const account = await accounts.findById(created.id);
-      account?.credit(Money.ofCents(40n));
-      if (account) await accounts.save(account);
+      const earlier = new Date('2020-01-01T00:00:00.000Z');
+
+      await uow.run(async () => {
+        const [account] = await accounts.lockByIds([created.id]);
+        // Changed behind the entity's back, after it was read: save must not write them back.
+        await prisma.transaction.$executeRaw`
+          UPDATE accounts SET created_at = ${earlier}, owner_id = ${bruno.userId}::uuid
+          WHERE id = ${created.id}::uuid`;
+        account?.credit(Money.ofCents(40n));
+        if (account) await accounts.save(account);
+      });
 
       const [row] = await db.query(
         `SELECT owner_id, balance_cents, created_at FROM accounts WHERE id = '${created.id}'`,
       );
-      expect(row).toMatchObject({ owner_id: ana.userId, balance_cents: '40' });
-      expect((row?.['created_at'] as Date).toISOString()).toBe(created.createdAt);
+      expect(row).toMatchObject({ owner_id: bruno.userId, balance_cents: '40' });
+      expect((row?.['created_at'] as Date).toISOString()).toBe(earlier.toISOString());
     });
   });
 

@@ -68,6 +68,9 @@ export class PrismaService implements OnApplicationShutdown {
       connectionTimeoutMillis: limits.connectionTimeoutMs,
       statement_timeout: limits.statementTimeoutMs,
       query_timeout: limits.queryTimeoutMs,
+      // The Prisma adapter reads a `timestamptz` without its offset, so under any other zone the
+      // instant comes back shifted. UTC makes the session independent of the database default.
+      options: '-c timezone=UTC',
     });
     // An idle connection that dies emits `error`; with no listener that would crash the process.
     // The pool discards the dead client by itself.

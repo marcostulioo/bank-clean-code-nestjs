@@ -45,3 +45,17 @@ export class AccountNotEmptyError extends DomainError {
     super('An account can only be closed with a zero balance');
   }
 }
+
+/**
+ * The token names a user that no longer exists. The access token is trusted without a lookup, so
+ * the missing owner shows up only when an account is written. Same code as the auth module uses
+ * for a token it cannot accept: to the client it is the same failure.
+ */
+export class OwnerNotFoundError extends DomainError {
+  readonly code = 'INVALID_ACCESS_TOKEN';
+  readonly kind: ErrorKind = 'unauthenticated';
+
+  constructor() {
+    super('A valid access token is required');
+  }
+}

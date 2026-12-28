@@ -7,6 +7,7 @@ import { ListAccounts } from '../application/list-accounts.use-case.js';
 import { OpenAccount } from '../application/open-account.use-case.js';
 import type { Account } from '../domain/account.js';
 import {
+  type AccountListResponse,
   type AccountResponse,
   accountIdSchema,
   accountListResponseSchema,
@@ -32,8 +33,8 @@ export class AccountsController {
 
   @Get()
   @ApiOkResponse({ standardSchema: accountListResponseSchema })
-  async getAccounts(@CurrentUser() user: AuthenticatedUser): Promise<AccountResponse[]> {
-    return (await this.listAccounts.execute(user.id)).map(toResponse);
+  async getAccounts(@CurrentUser() user: AuthenticatedUser): Promise<AccountListResponse> {
+    return { items: (await this.listAccounts.execute(user.id)).map(toResponse) };
   }
 
   @Get(':id')
