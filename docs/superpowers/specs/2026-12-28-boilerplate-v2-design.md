@@ -124,6 +124,7 @@ generic detail, and the cause goes only to the log.
 - `POST /v1/accounts`, `GET /v1/accounts`, `GET /v1/accounts/:id`, `POST /v1/accounts/:id/close`.
 - An account belongs to one user. Someone else's account answers 404, not 403, so ids are not confirmed.
 - Accounts are closed, never deleted, and only with a zero balance. History is kept.
+- Accepted trade-off: there is no cap on accounts per user, and the list is not paginated. It returns `{ items }`, so a cursor can be added without breaking clients.
 
 ### Transactions
 
