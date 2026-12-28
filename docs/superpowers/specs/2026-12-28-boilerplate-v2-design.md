@@ -72,11 +72,15 @@ test/{unit,e2e,arch,support}
 ### Boundary rules (enforced, build fails)
 
 1. `domain` imports only its own `domain` and `shared/domain`. No npm packages.
-2. `application` imports only `domain`, `application` and their `shared` counterparts. No Nest, Prisma or Zod.
+2. `application` imports only `domain`, `application`, their `shared` counterparts and another
+   module's `contract.ts`. No Nest, Prisma or Zod.
 3. `http` never imports `infra`, and `infra` never imports `http`.
-4. A module imports another module only through its `index.ts`.
-5. No cycles.
-6. `process.env` is read only in `src/shared/config`.
+4. A module exposes at most two files: `index.ts` (its Nest module and HTTP helpers) and
+   `contract.ts` (framework-free: entities, ports and errors other use cases may build on).
+   `contract.ts` re-exports only from its own `domain` and `application`.
+5. `shared/domain` and `shared/application` follow rules 1 and 2. `shared` never imports `modules`.
+6. No cycles.
+7. `process.env` is read only in `src/shared/config`.
 
 Ports are abstract classes, so the type is also the DI token. They exist only at a real boundary
 (database, hashing, tokens, clock). Use cases have no interface of their own. Use cases are plain

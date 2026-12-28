@@ -15,7 +15,7 @@
 - `engines.node` is `>=24.11`; Docker and CI use Node 26. ESM (`"type": "module"`), relative imports end in `.js`.
 - TypeScript `~6.0`; Prisma, `@prisma/client`, `@prisma/adapter-pg` `^7.10`; never TypeScript 7 or Prisma 8. No Express, Fastify, `class-validator` or `class-transformer`.
 - tsconfig: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `experimentalDecorators`, `emitDecoratorMetadata`, `module: nodenext`.
-- `domain` imports only its own `domain` and `shared/domain`. `application` imports only `domain`, `application` and their `shared` counterparts. `http` and `infra` never import each other. Modules import each other only through `index.ts`. No cycles. `process.env` only in `src/shared/config`.
+- `domain` imports only its own `domain` and `shared/domain`. `application` imports only `domain`, `application`, their `shared` counterparts and another module's `contract.ts`. `http` and `infra` never import each other. Modules import each other only through `index.ts` (Nest module, HTTP helpers) or `contract.ts` (framework-free re-exports of own `domain` and `application`). `shared` never imports `modules`. No cycles. `process.env` only in `src/shared/config`.
 - Ports are abstract classes used as DI tokens. Use cases have no interface and no decorators, expose one public method `execute`, and are wired with `provideUseCase`.
 - Every route is private unless marked `@Public()`.
 - Errors leave the API only as RFC 9457 `application/problem+json`.
@@ -55,7 +55,7 @@ Add npm `overrides` lifting `effect` and `mysql2` (pulled in by the Prisma CLI) 
 
 - [ ] **Step 2: Write the boundary test first**
 
-`test/arch/boundaries.test.ts` runs dependency-cruiser with the project's own rules against small violating fixtures and asserts the rule name reported. One case per rule: `domain-is-pure`, `domain-no-npm`, `application-is-framework-free`, `http-not-infra`, `infra-not-http`, `modules-only-through-index`, `no-circular`. One more case runs it over the real `src` and expects zero violations. Fixtures mirror `src/modules/<name>/...` below `test/arch/fixtures` and are excluded from lint, typecheck and the normal `arch` run.
+`test/arch/boundaries.test.ts` runs dependency-cruiser with the project's own rules against small violating fixtures and asserts the rule name reported. One case per rule: `domain-is-pure`, `domain-no-npm`, `application-is-framework-free`, `http-not-infra`, `infra-not-http`, `modules-only-through-public-files`, `contract-is-framework-free`, `shared-domain-is-pure`, `shared-application-is-framework-free`, `shared-not-modules`, `no-circular`. One more case runs it over the real `src` and expects zero violations. Fixtures mirror `src/modules/<name>/...` below `test/arch/fixtures` and are excluded from lint, typecheck and the normal `arch` run.
 
 - [ ] **Step 3: Run it, see it fail, then write `.dependency-cruiser.cjs`**
 
@@ -198,12 +198,13 @@ Status codes: register 201, login 200, refresh 200, logout 204, me 200. Also ass
 
 **Files:**
 - Create: `prisma/migrations/*_accounts/migration.sql`, model `Account`
-- Create under `src/modules/accounts/`: `domain/{account,money,errors}.ts`; `application/{open-account,list-accounts,get-account,close-account}.use-case.ts`; `application/ports/account.repository.ts`; `infra/prisma-account.repository.ts`; `http/{accounts.controller,accounts.schemas}.ts`; `accounts.module.ts`; `index.ts`
-- Test: `test/unit/modules/accounts/{money,account,close-account}.test.ts`, `test/e2e/accounts.test.ts`, `test/support/in-memory/in-memory-account.repository.ts`
+- Create under `src/modules/accounts/`: `domain/{account,errors}.ts`; `application/{open-account,list-accounts,get-account,close-account}.use-case.ts`; `application/ports/account.repository.ts`; `infra/prisma-account.repository.ts`; `http/{accounts.controller,accounts.schemas}.ts`; `accounts.module.ts`; `index.ts`; `contract.ts`
+- Create: `src/shared/domain/money.ts`
+- Test: `test/unit/modules/accounts/{account,close-account}.test.ts`, `test/unit/shared/domain/money.test.ts`, `test/e2e/accounts.test.ts`, `test/support/in-memory/in-memory-account.repository.ts`
 
 **Interfaces:**
 - Consumes: `CurrentUser`, `AuthenticatedUser` from `modules/auth/index.js`; `UnitOfWork`; `Clock`.
-- Produces from `index.ts`: `AccountsModule`, `Account`, `AccountRepository`, `Money`, `AccountNotFoundError`.
+- Produces from `index.ts`: `AccountsModule`. From `contract.ts`: `Account`, `AccountRepository`, `AccountNotFoundError`.
 - `Money`: `static ofCents(cents: bigint): Money` (throws `INVALID_MONEY` outside 0..9007199254740991), `static operationAmount(cents: bigint): Money` (1..1_000_000_000), `plus`, `minus`, `isLessThan`, `isZero`, `cents: bigint`.
 - `Account`: `static open({ id, ownerId, now })`, `static restore(snapshot)`, `debit(amount: Money): void`, `credit(amount: Money): void`, `close(now: Date): void`, `isOwnedBy(userId: string): boolean`, `snapshot()`.
 - `AccountRepository`: `add(account)`, `save(account)`, `findById(id)`, `findByOwner(ownerId)`, `lockByIds(ids: string[]): Promise<Account[]>` (`SELECT ... FOR UPDATE`, ascending id order, throws when called outside a unit of work).
@@ -234,7 +235,7 @@ Status codes: register 201, login 200, refresh 200, logout 204, me 200. Also ass
 - Test: `test/unit/modules/transactions/*.test.ts`, `test/e2e/{transactions,transactions.concurrency,idempotency}.test.ts`
 
 **Interfaces:**
-- Consumes: `Account`, `AccountRepository`, `Money`, `AccountNotFoundError` from `modules/accounts/index.js`; `UnitOfWork`; `Clock`.
+- Consumes: `Account`, `AccountRepository`, `AccountNotFoundError` from `modules/accounts/contract.js`; `Money` from `shared/domain`; `UnitOfWork`; `Clock`.
 - Produces: `abstract class Idempotency { abstract run<T extends JsonObject>(request: { userId: string; key: string; fingerprint: string }, work: () => Promise<T>): Promise<{ value: T; replayed: boolean }> }`. It opens the unit of work, so `work` commits together with the key.
 - Movement response: `{ transactionId, type, accountId, amountInCents, balanceAfterInCents, counterpartyAccountId, createdAt }`, where the counterparty is null except for transfers. The receiver's balance is never returned.
 - Statement response: `{ items: [{ entryId, transactionId, type, direction, amountInCents, balanceAfterInCents, counterpartyAccountId, createdAt }], nextCursor }`.
