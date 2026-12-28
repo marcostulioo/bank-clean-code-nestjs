@@ -103,6 +103,12 @@ generic detail, and the cause goes only to the log.
 | not_found | 404 |
 | conflict | 409 |
 | rule_violation | 422 |
+| (not a domain error) waited too long for a database connection or a lock | 503 |
+
+The 503 has the code `SERVICE_UNAVAILABLE` and a `Retry-After` header. It means that the work gave up
+before its commit and that nothing was kept, so retrying is safe, and for the money routes the retry
+must send the same `Idempotency-Key`. A commit that fails without an answer is a 500 instead, because
+its outcome is unknown; there too, a retry with the same key is safe and settles it.
 
 ### Auth
 
@@ -137,6 +143,9 @@ generic detail, and the cause goes only to the log.
 - The ledger is append-only: one entry per side with the balance after it. For every account, the
   sum of entries equals the balance.
 - Statement: newest first, cursor pagination, `limit` 1 to 100, default 20.
+- Accepted trade-off: a transfer tells the sender when the destination account is closed or would
+  pass the maximum balance. The sender needs an answer they can act on, and must already hold the id
+  of that account to get it.
 
 ### Idempotency
 
@@ -144,6 +153,9 @@ The three money routes require `Idempotency-Key` (8 to 64 of `A-Z a-z 0-9 _ -`).
 per user in the same database transaction as the money movement. Same key and same request returns
 the original response with `Idempotency-Replayed: true`. Same key with a different request returns
 422. A request that failed stores nothing, so it can be retried.
+
+Accepted trade-off: keys never expire, so the table grows with every movement. An application with
+high volume should add a cleanup job with a retention period, longer than its clients keep retrying.
 
 ### Platform
 
