@@ -54,6 +54,12 @@ export default defineConfig(
     languageOptions: { sourceType: 'commonjs', globals: { module: 'writable' } },
   },
   {
+    // Standalone Node scripts sit outside tsconfig, so they cannot be type-checked by the project service.
+    files: ['scripts/**/*.mjs'],
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: { sourceType: 'module', globals: { console: 'readonly', URL: 'readonly' } },
+  },
+  {
     files: ['eslint.config.js'],
     languageOptions: { sourceType: 'module' },
   },

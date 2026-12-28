@@ -1,0 +1,342 @@
+import { Body, Controller, Get, Module, Post } from '@nestjs/common';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import type { AppConfig } from '../../src/shared/config/app-config.js';
+import { DomainError, type ErrorKind } from '../../src/shared/domain/domain-error.js';
+import { Public } from '../../src/shared/http/public.decorator.js';
+import { AuthRateLimit } from '../../src/shared/http/rate-limit.module.js';
+import { type TestApp, createTestApp } from '../support/create-test-app.js';
+
+const PROBLEM_JSON = /^application\/problem\+json/;
+const ORIGIN = 'https://app.example.com';
+
+class ProbeConflict extends DomainError {
+  readonly code = 'PROBE_CONFLICT';
+  readonly kind: ErrorKind = 'conflict';
+}
+
+const echoSchema = z.object({ name: z.string().min(1) }).strict();
+
+@Public()
+@Controller('probe')
+class ProbeController {
+  @Get()
+  ok(): { ok: true } {
+    return { ok: true };
+  }
+
+  @Post('echo')
+  echo(@Body({ schema: echoSchema }) body: z.infer<typeof echoSchema>): { name: string } {
+    return { name: body.name };
+  }
+
+  @Get('conflict')
+  conflict(): never {
+    throw new ProbeConflict('Already there');
+  }
+
+  @Get('boom')
+  boom(): never {
+    throw new Error('connect ECONNREFUSED db.internal:5432');
+  }
+
+  @AuthRateLimit()
+  @Get('auth')
+  auth(): { ok: true } {
+    return { ok: true };
+  }
+}
+
+@Module({ controllers: [ProbeController] })
+class ProbeModule {}
+
+describe('platform', () => {
+  let testApp: TestApp | undefined;
+
+  async function boot(overrides: Partial<AppConfig> = {}): Promise<TestApp> {
+    testApp = await createTestApp(overrides, { imports: [ProbeModule] });
+    return testApp;
+  }
+
+  const http = (): ReturnType<typeof request> => {
+    if (!testApp) throw new Error('boot() first');
+    return request(testApp.app.getHttpServer());
+  };
+
+  afterEach(async () => {
+    await testApp?.close();
+    testApp = undefined;
+  });
+
+  describe('security headers and CORS', () => {
+    it('sets helmet headers', async () => {
+      await boot();
+      const res = await http().get('/v1/probe');
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-security-policy']).toBeDefined();
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+    });
+
+    it('stays closed to an unlisted origin and opens to a listed one', async () => {
+      await boot({ corsOrigins: [ORIGIN] });
+
+      const blocked = await http().get('/v1/probe').set('Origin', 'https://evil.example.com');
+      expect(blocked.headers['access-control-allow-origin']).toBeUndefined();
+
+      const allowed = await http().get('/v1/probe').set('Origin', ORIGIN);
+      expect(allowed.headers['access-control-allow-origin']).toBe(ORIGIN);
+    });
+
+    it('is closed to every origin when none is configured', async () => {
+      await boot();
+      const res = await http().get('/v1/probe').set('Origin', ORIGIN);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+  });
+
+  describe('errors before and inside the router', () => {
+    it('answers an oversized body with 413 problem+json and a request id', async () => {
+      await boot();
+      const res = await http()
+        .post('/v1/probe/echo')
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify({ name: 'x'.repeat(101 * 1024) }));
+
+      expect(res.status).toBe(413);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(res.body).toMatchObject({
+        type: 'about:blank',
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        requestId: res.headers['x-request-id'],
+      });
+    });
+
+    it('accepts a body just under the 100 kB limit', async () => {
+      await boot();
+      const res = await http()
+        .post('/v1/probe/echo')
+        .send({ name: 'x'.repeat(99 * 1024) });
+      expect(res.status).toBe(201);
+    });
+
+    it('answers malformed JSON with 400 problem+json', async () => {
+      await boot();
+      const res = await http()
+        .post('/v1/probe/echo')
+        .set('Content-Type', 'application/json')
+        .send('{"name": ');
+
+      expect(res.status).toBe(400);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(res.body).toMatchObject({ status: 400, requestId: res.headers['x-request-id'] });
+    });
+
+    it('refuses an unknown body field with VALIDATION_FAILED and its path', async () => {
+      await boot();
+      const res = await http().post('/v1/probe/echo').send({ name: 'ana', extra: 1 });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(res.body).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        requestId: res.headers['x-request-id'],
+        errors: [{ path: '', message: expect.stringContaining('extra') as string }],
+      });
+    });
+
+    it('names the offending field when a value is invalid', async () => {
+      await boot();
+      const res = await http().post('/v1/probe/echo').send({ name: '' });
+      expect(res.body).toMatchObject({ errors: [{ path: 'name' }] });
+    });
+
+    it('answers an unknown route with 404 problem+json', async () => {
+      await boot();
+      const res = await http().get('/v1/nope');
+
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(res.body).toMatchObject({
+        status: 404,
+        code: 'NOT_FOUND',
+        requestId: res.headers['x-request-id'],
+      });
+    });
+
+    it('maps a domain error through its kind', async () => {
+      await boot();
+      const res = await http().get('/v1/probe/conflict');
+
+      expect(res.status).toBe(409);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(res.body).toMatchObject({ code: 'PROBE_CONFLICT', detail: 'Already there' });
+    });
+
+    it('hides the cause of an unexpected error and logs it', async () => {
+      const { logLines } = await boot();
+      const res = await http().get('/v1/probe/boom');
+
+      expect(res.status).toBe(500);
+      expect(res.body).toMatchObject({ code: 'INTERNAL_ERROR', detail: 'Unexpected error' });
+      expect(JSON.stringify(res.body)).not.toContain('ECONNREFUSED');
+      expect(logLines().join('\n')).toContain('ECONNREFUSED');
+    });
+  });
+
+  describe('request id', () => {
+    it('generates a UUID when none is sent', async () => {
+      await boot();
+      const res = await http().get('/v1/probe');
+      expect(res.headers['x-request-id']).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+    });
+
+    it('keeps a valid incoming id', async () => {
+      await boot();
+      const res = await http().get('/v1/probe').set('X-Request-Id', 'client-id_12345');
+      expect(res.headers['x-request-id']).toBe('client-id_12345');
+    });
+
+    it.each(['short', 'has spaces in it!', 'a'.repeat(65), 'bad\u00e9char-12345'])(
+      'replaces an invalid incoming id (%s)',
+      async (incoming) => {
+        await boot();
+        const res = await http().get('/v1/probe').set('X-Request-Id', incoming);
+        expect(res.headers['x-request-id']).not.toBe(incoming);
+        expect(res.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      },
+    );
+
+    it('is the same id in the header, the error body and the log line', async () => {
+      const { logLines } = await boot();
+      const res = await http().get('/v1/probe/conflict').set('X-Request-Id', 'trace-me-123456');
+
+      expect(res.headers['x-request-id']).toBe('trace-me-123456');
+      expect(res.body).toMatchObject({ requestId: 'trace-me-123456' });
+      const logged = logLines()
+        .map((line) => JSON.parse(line) as { req?: { id?: string; url?: string } })
+        .filter((entry) => entry.req?.url === '/v1/probe/conflict');
+      expect(logged).toHaveLength(1);
+      expect(logged[0]?.req?.id).toBe('trace-me-123456');
+    });
+  });
+
+  describe('logging', () => {
+    it('writes neither the Authorization header nor a password to the log', async () => {
+      const { logLines } = await boot();
+      const token = 'Bearer eyJ-super-secret-token-value';
+      const password = 'hunter2-hunter2';
+
+      await http()
+        .post('/v1/probe/echo')
+        .set('Authorization', token)
+        .set('Cookie', 'session=cookie-secret-value')
+        .send({ name: 'ana', password });
+
+      const output = logLines().join('\n');
+      expect(output).toContain('/v1/probe/echo');
+      expect(output).not.toContain('eyJ-super-secret-token-value');
+      expect(output).not.toContain(password);
+      expect(output).not.toContain('cookie-secret-value');
+    });
+  });
+
+  describe('rate limit', () => {
+    it('answers request 101 in a minute with 429, Retry-After and problem+json', async () => {
+      await boot();
+      for (let i = 0; i < 100; i += 1) {
+        const res = await http().get('/v1/probe');
+        expect(res.status).toBe(200);
+      }
+      const limited = await http().get('/v1/probe');
+
+      expect(limited.status).toBe(429);
+      expect(limited.headers['retry-after']).toMatch(/^\d+$/);
+      expect(limited.headers['content-type']).toMatch(PROBLEM_JSON);
+      expect(limited.body).toMatchObject({
+        status: 429,
+        code: 'TOO_MANY_REQUESTS',
+        requestId: limited.headers['x-request-id'],
+      });
+    });
+
+    it('never limits the liveness probe', async () => {
+      await boot({ rateLimit: { limit: 2, ttlSeconds: 60, authLimit: 5 } });
+      for (let i = 0; i < 10; i += 1) {
+        const res = await http().get('/health/live');
+        expect(res.status).toBe(200);
+      }
+    });
+
+    it('applies the stricter auth budget to a route marked with @AuthRateLimit()', async () => {
+      await boot({ rateLimit: { limit: 100, ttlSeconds: 60, authLimit: 2 } });
+
+      expect((await http().get('/v1/probe/auth')).status).toBe(200);
+      expect((await http().get('/v1/probe/auth')).status).toBe(200);
+      const limited = await http().get('/v1/probe/auth');
+      expect(limited.status).toBe(429);
+      expect(limited.headers['retry-after']).toBeDefined();
+      // Other routes keep their own, larger budget.
+      expect((await http().get('/v1/probe')).status).toBe(200);
+    });
+
+    it('ignores X-Forwarded-For when TRUST_PROXY is unset', async () => {
+      await boot({ rateLimit: { limit: 3, ttlSeconds: 60, authLimit: 5 } });
+      for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
+        expect((await http().get('/v1/probe').set('X-Forwarded-For', ip)).status).toBe(200);
+      }
+      const spoofed = await http().get('/v1/probe').set('X-Forwarded-For', '4.4.4.4');
+      expect(spoofed.status).toBe(429);
+    });
+
+    it('keys on X-Forwarded-For when the proxy is trusted', async () => {
+      await boot({ trustProxy: true, rateLimit: { limit: 1, ttlSeconds: 60, authLimit: 5 } });
+      expect((await http().get('/v1/probe').set('X-Forwarded-For', '1.1.1.1')).status).toBe(200);
+      expect((await http().get('/v1/probe').set('X-Forwarded-For', '2.2.2.2')).status).toBe(200);
+      expect((await http().get('/v1/probe').set('X-Forwarded-For', '1.1.1.1')).status).toBe(429);
+    });
+  });
+
+  describe('OpenAPI', () => {
+    it('lists a probe route with its Zod schema', async () => {
+      await boot();
+      const res = await http().get('/docs-json');
+
+      expect(res.status).toBe(200);
+      const body = (res.body as { paths: Record<string, unknown> }).paths['/v1/probe/echo'];
+      expect(body).toMatchObject({
+        post: {
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { name: { type: 'string' } },
+                  required: ['name'],
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
+        },
+      });
+    });
+
+    it('serves the health routes outside versioning', async () => {
+      await boot();
+      const res = await http().get('/docs-json');
+      expect(Object.keys((res.body as { paths: object }).paths)).toContain('/health/live');
+    });
+
+    it('is a 404 problem+json when disabled', async () => {
+      await boot({ openApiEnabled: false });
+      const res = await http().get('/docs-json');
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
+    });
+  });
+});

@@ -15,6 +15,7 @@
     "test:unit": "vitest run --project unit --passWithNoTests",
     "test:arch": "vitest run --project arch",
     "test:e2e": "vitest run --project e2e",
+    "setup": "node scripts/setup.mjs",
     "build": "nest build",
     "start": "node dist/main.js",
     "start:dev": "nest start --watch",

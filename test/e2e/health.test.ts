@@ -1,26 +1,20 @@
-import type { NestNodeApplication } from '@nestjs/platform-node';
-import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AppModule } from '../../src/app.module.js';
-import { configureApp, createHttpAdapter } from '../../src/app.setup.js';
+import { type TestApp, createTestApp } from '../support/create-test-app.js';
 
 describe('health', () => {
-  let app: NestNodeApplication;
+  let testApp: TestApp;
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication<NestNodeApplication>(createHttpAdapter());
-    configureApp(app);
-    await app.init();
+    testApp = await createTestApp();
   });
 
   afterAll(async () => {
-    await app.close();
+    await testApp.close();
   });
 
   it('answers liveness without touching any dependency', async () => {
-    const res = await request(app.getHttpServer()).get('/health/live');
+    const res = await request(testApp.app.getHttpServer()).get('/health/live');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'ok' });
   });

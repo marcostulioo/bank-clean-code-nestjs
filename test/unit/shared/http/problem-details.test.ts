@@ -1,0 +1,163 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { ForbiddenException, HttpException, NotFoundException } from '@nestjs/common';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DomainError, type ErrorKind } from '../../../../src/shared/domain/domain-error.js';
+import { ProblemDetailsFilter } from '../../../../src/shared/http/problem-details.filter.js';
+import { RequestValidationError } from '../../../../src/shared/http/zod-types.js';
+
+class SampleError extends DomainError {
+  readonly code = 'SAMPLE_FAILED';
+  constructor(
+    readonly kind: ErrorKind,
+    message = 'Sample failed',
+  ) {
+    super(message);
+  }
+}
+
+const REQUEST_ID = 'req-1234567890';
+
+interface Sent {
+  status: number;
+  contentType: string | undefined;
+  body: Record<string, unknown>;
+  raw: string;
+}
+
+describe('ProblemDetailsFilter', () => {
+  const logger = { error: vi.fn(), warn: vi.fn() };
+  let filter: ProblemDetailsFilter;
+
+  beforeEach(() => {
+    logger.error.mockReset();
+    logger.warn.mockReset();
+    filter = new ProblemDetailsFilter(logger);
+  });
+
+  function respondTo(exception: unknown, { headersSent = false } = {}): Sent | undefined {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    res.setHeader('X-Request-Id', REQUEST_ID);
+    if (headersSent) res.flushHeaders();
+    let raw: string | undefined;
+    vi.spyOn(res, 'end').mockImplementation((chunk: unknown) => {
+      raw = String(chunk);
+      return res;
+    });
+    filter.catch(exception, new ExecutionContextHost([new IncomingMessage(new Socket()), res]));
+    if (raw === undefined) return undefined;
+    return {
+      status: res.statusCode,
+      contentType: res.getHeader('content-type') as string | undefined,
+      body: JSON.parse(raw) as Record<string, unknown>,
+      raw,
+    };
+  }
+
+  it.each<[ErrorKind, number, string]>([
+    ['validation', 400, 'Bad Request'],
+    ['unauthenticated', 401, 'Unauthorized'],
+    ['forbidden', 403, 'Forbidden'],
+    ['not_found', 404, 'Not Found'],
+    ['conflict', 409, 'Conflict'],
+    ['rule_violation', 422, 'Unprocessable Entity'],
+  ])('maps a %s domain error to %i', (kind, status, title) => {
+    const sent = respondTo(new SampleError(kind, 'Something specific'));
+
+    expect(sent?.status).toBe(status);
+    expect(sent?.contentType).toBe('application/problem+json; charset=utf-8');
+    expect(sent?.body).toEqual({
+      type: 'about:blank',
+      title,
+      status,
+      code: 'SAMPLE_FAILED',
+      detail: 'Something specific',
+      requestId: REQUEST_ID,
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('reports request validation as VALIDATION_FAILED with one entry per issue', () => {
+    const sent = respondTo(
+      new RequestValidationError([
+        { path: 'email', message: 'Invalid email address' },
+        { path: '', message: 'Unrecognized key: "extra"' },
+      ]),
+    );
+
+    expect(sent?.status).toBe(400);
+    expect(sent?.body).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      title: 'Bad Request',
+      detail: 'Request validation failed',
+      requestId: REQUEST_ID,
+      errors: [
+        { path: 'email', message: 'Invalid email address' },
+        { path: '', message: 'Unrecognized key: "extra"' },
+      ],
+    });
+  });
+
+  it('maps Nest HttpExceptions to the same shape', () => {
+    expect(respondTo(new NotFoundException('Cannot GET /nope'))?.body).toEqual({
+      type: 'about:blank',
+      title: 'Not Found',
+      status: 404,
+      code: 'NOT_FOUND',
+      detail: 'Cannot GET /nope',
+      requestId: REQUEST_ID,
+    });
+    expect(respondTo(new ForbiddenException())?.body).toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    expect(respondTo(new HttpException('Slow down', 429))?.body).toMatchObject({
+      status: 429,
+      code: 'TOO_MANY_REQUESTS',
+      detail: 'Slow down',
+    });
+  });
+
+  it('maps errors raised by the body parser, which carry a status and no HttpException', () => {
+    const tooLarge = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      expose: true,
+    });
+
+    expect(respondTo(tooLarge)?.body).toMatchObject({
+      status: 413,
+      title: 'Payload Too Large',
+      code: 'PAYLOAD_TOO_LARGE',
+      detail: 'request entity too large',
+    });
+  });
+
+  it('answers 500 INTERNAL_ERROR for an unknown error, logs the cause and hides it from the client', () => {
+    const cause = new Error('connect ECONNREFUSED db.internal:5432 password=hunter2');
+    const sent = respondTo(cause);
+
+    expect(sent?.status).toBe(500);
+    expect(sent?.body).toEqual({
+      type: 'about:blank',
+      title: 'Internal Server Error',
+      status: 500,
+      code: 'INTERNAL_ERROR',
+      detail: 'Unexpected error',
+      requestId: REQUEST_ID,
+    });
+    expect(sent?.raw).not.toContain('hunter2');
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: cause, requestId: REQUEST_ID }),
+    );
+  });
+
+  it('treats a thrown non-error value as unknown too', () => {
+    expect(respondTo('boom')?.body).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
+  });
+
+  it('does not write when the response has already started', () => {
+    expect(respondTo(new SampleError('conflict'), { headersSent: true })).toBeUndefined();
+  });
+});
