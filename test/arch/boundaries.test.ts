@@ -22,20 +22,30 @@ async function violationsIn(baseDir: string): Promise<string[]> {
 
 describe('architecture boundaries', () => {
   it.each([
-    'domain-is-pure',
-    'domain-no-npm',
-    'application-is-framework-free',
-    'http-not-infra',
-    'infra-not-http',
-    'modules-only-through-index',
-    'no-circular',
-  ])('reports %s on a fixture that breaks it', async (rule) => {
-    const names = await violationsIn(resolve(fixtures, rule));
+    ['domain-is-pure', 'domain-is-pure'],
+    ['domain-no-npm', 'domain-no-npm'],
+    ['domain-no-core', 'domain-no-npm'],
+    ['application-is-framework-free', 'application-is-framework-free'],
+    ['application-not-other-index', 'application-is-framework-free'],
+    ['contract-is-framework-free', 'contract-is-framework-free'],
+    ['http-not-infra', 'http-not-infra'],
+    ['infra-not-http', 'infra-not-http'],
+    ['modules-only-through-public-files', 'modules-only-through-public-files'],
+    ['shared-domain-is-pure', 'shared-domain-is-pure'],
+    ['shared-application-is-framework-free', 'shared-application-is-framework-free'],
+    ['shared-not-modules', 'shared-not-modules'],
+    ['no-circular', 'no-circular'],
+  ])('fixture %s reports only %s', async (fixture, rule) => {
+    const names = await violationsIn(resolve(fixtures, fixture));
     expect(new Set(names)).toEqual(new Set([rule]));
   });
 
-  it('lets a module reach another one through its index', async () => {
-    expect(await violationsIn(resolve(fixtures, 'through-index-is-allowed'))).toEqual([]);
+  it.each([
+    'http-uses-index-is-allowed',
+    'application-uses-contract-is-allowed',
+    'shared-application-allows-node-core',
+  ])('fixture %s is accepted', async (fixture) => {
+    expect(await violationsIn(resolve(fixtures, fixture))).toEqual([]);
   });
 
   it('finds no violation in the real source', async () => {

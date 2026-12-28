@@ -25,21 +25,55 @@ module.exports = {
     },
     {
       name: 'domain-no-npm',
-      comment: 'Domain code has no third-party dependency, so business rules outlive the stack.',
+      comment:
+        'Domain code has no third-party or Node core dependency: business rules outlive the stack and do no I/O.',
       severity: 'error',
       from: { path: '^src/modules/[^/]+/domain/' },
-      to: { dependencyTypes: NPM },
+      to: { dependencyTypes: [...NPM, 'core'] },
     },
     {
       name: 'application-is-framework-free',
       comment:
-        'Use cases import only domain and application (own module or shared). No Nest, Prisma or Zod.',
+        'Use cases import only domain and application (own module or shared) and the contract.ts of other modules. No Nest, Prisma or Zod.',
       severity: 'error',
       from: { path: '^src/modules/([^/]+)/application/' },
       to: {
         dependencyTypesNot: ['core'],
-        pathNot: ['^src/modules/$1/(domain|application)/', '^src/shared/(domain|application)/'],
+        pathNot: [
+          '^src/modules/$1/(domain|application)/',
+          '^src/shared/(domain|application)/',
+          '^src/modules/[^/]+/contract\\.ts$',
+        ],
       },
+    },
+    {
+      name: 'contract-is-framework-free',
+      comment: 'contract.ts re-exports only from its own domain and application.',
+      severity: 'error',
+      from: { path: '^src/modules/([^/]+)/contract\\.ts$' },
+      to: { pathNot: '^src/modules/$1/(domain|application)/' },
+    },
+    {
+      name: 'shared-domain-is-pure',
+      comment: 'shared/domain imports only shared/domain: no npm, no Node core, no other layer.',
+      severity: 'error',
+      from: { path: '^src/shared/domain/' },
+      to: { pathNot: '^src/shared/domain/' },
+    },
+    {
+      name: 'shared-application-is-framework-free',
+      comment:
+        'shared/application imports only shared/domain and shared/application (Node core is fine).',
+      severity: 'error',
+      from: { path: '^src/shared/application/' },
+      to: { dependencyTypesNot: ['core'], pathNot: '^src/shared/(domain|application)/' },
+    },
+    {
+      name: 'shared-not-modules',
+      comment: 'Shared code serves the modules, never the reverse.',
+      severity: 'error',
+      from: { path: '^src/shared/' },
+      to: { path: '^src/modules/' },
     },
     {
       name: 'http-not-infra',
@@ -56,13 +90,13 @@ module.exports = {
       to: { path: '^src/modules/[^/]+/http/' },
     },
     {
-      name: 'modules-only-through-index',
-      comment: 'A module exposes one public surface: its index.ts.',
+      name: 'modules-only-through-public-files',
+      comment: 'A module is reachable from outside only through its index.ts or contract.ts.',
       severity: 'error',
       from: { path: '^src/modules/([^/]+)/' },
       to: {
         path: '^src/modules/[^/]+/',
-        pathNot: ['^src/modules/$1/', '^src/modules/[^/]+/index\\.ts$'],
+        pathNot: ['^src/modules/$1/', '^src/modules/[^/]+/(index|contract)\\.ts$'],
       },
     },
     {
