@@ -1,51 +1,137 @@
-import { Injectable, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationShutdown } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { AppConfig } from '../config/app-config.js';
+import pg from 'pg';
 import { Prisma, PrismaClient } from '../../generated/prisma/client.js';
+import { AppConfig } from '../config/app-config.js';
 
 /** What a repository may call: queries, raw SQL and nested models, but no `$transaction` or `$disconnect`. */
 export type DatabaseClient = Prisma.TransactionClient;
 
-// A pool without a connect timeout waits forever on a host that drops packets.
-const CONNECTION_TIMEOUT_MS = 10_000;
-const TRANSACTION_OPTIONS = {
-  isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-  maxWait: 5_000,
-  timeout: 10_000,
+export interface DatabaseLimits {
+  /** How long a connection attempt may take; without it a host that drops packets blocks forever. */
+  readonly connectionTimeoutMs: number;
+  /** How long a transaction may wait for a free connection. */
+  readonly transactionMaxWaitMs: number;
+  /** Longest a transaction may stay open. */
+  readonly transactionTimeoutMs: number;
+  /** Server side: Postgres cancels a statement (a `FOR UPDATE` waiting on a lock) after this. */
+  readonly statementTimeoutMs: number;
+  /** Client side: covers a connection that went silent, where the server cannot answer. */
+  readonly queryTimeoutMs: number;
+}
+
+// The statement limit sits below the transaction limit, and the client limit above the statement
+// limit, so each layer reports its own failure before the next one gives up.
+export const DEFAULT_DATABASE_LIMITS: DatabaseLimits = {
+  connectionTimeoutMs: 10_000,
+  transactionMaxWaitMs: 5_000,
+  transactionTimeoutMs: 10_000,
+  statementTimeoutMs: 9_000,
+  queryTimeoutMs: 10_000,
 };
+
+/** Token so tests can shorten the limits instead of waiting them out. */
+export const DATABASE_LIMITS = Symbol('DATABASE_LIMITS');
+
+/** The state of one unit of work, shared by every async continuation started inside it. */
+interface Unit {
+  readonly client: DatabaseClient;
+  /** The first error thrown by a joined `run`: the unit may no longer commit. */
+  failure?: { readonly error: unknown };
+  settled: boolean;
+}
 
 /**
  * The only door to the database. Repositories read `client`, never a root client of their own:
  * inside `UnitOfWork.run` it is the transaction client, so their writes commit or roll back with
- * the unit. The transaction travels through `AsyncLocalStorage`, which survives `await`,
- * `Promise.all` and timers started inside the work.
+ * the unit. The unit travels through `AsyncLocalStorage`, which survives `await`, `Promise.all`
+ * and timers started inside the work.
+ *
+ * A callback that a foreign timer, queue or library invokes later loses that context and sees the
+ * root client. Wrap it with `AsyncResource.bind(callback)` where it is created to keep the unit.
  */
 @Injectable()
-export class PrismaService implements OnModuleDestroy {
+export class PrismaService implements OnApplicationShutdown {
+  private readonly pool: pg.Pool;
   private readonly root: PrismaClient;
-  private readonly transaction = new AsyncLocalStorage<DatabaseClient>();
+  private readonly units = new AsyncLocalStorage<Unit>();
 
-  constructor(config: AppConfig) {
-    this.root = new PrismaClient({
-      adapter: new PrismaPg({
-        connectionString: config.databaseUrl,
-        connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
-      }),
+  constructor(
+    config: AppConfig,
+    @Inject(DATABASE_LIMITS) private readonly limits: DatabaseLimits,
+  ) {
+    this.pool = new pg.Pool({
+      connectionString: config.databaseUrl,
+      connectionTimeoutMillis: limits.connectionTimeoutMs,
+      statement_timeout: limits.statementTimeoutMs,
+      query_timeout: limits.queryTimeoutMs,
     });
+    // An idle connection that dies emits `error`; with no listener that would crash the process.
+    // The pool discards the dead client by itself.
+    this.pool.on('error', () => undefined);
+    this.root = new PrismaClient({ adapter: new PrismaPg(this.pool) });
   }
 
+  /** The transaction client inside `UnitOfWork.run`, the root client outside it. */
   get client(): DatabaseClient {
-    return this.transaction.getStore() ?? this.root;
+    return this.units.getStore()?.client ?? this.root;
   }
 
-  /** Joins the transaction already open in this async context, or opens one. */
-  inTransaction<T>(work: () => Promise<T>): Promise<T> {
-    if (this.transaction.getStore() !== undefined) return work();
-    return this.root.$transaction((tx) => this.transaction.run(tx, work), TRANSACTION_OPTIONS);
+  /**
+   * The transaction client, or an error outside `UnitOfWork.run`. Use it where the query only
+   * means something inside the unit (`SELECT ... FOR UPDATE`): the root client would take the lock
+   * and release it at once.
+   */
+  get transaction(): DatabaseClient {
+    const unit = this.units.getStore();
+    if (unit === undefined)
+      throw new Error('This query needs a transaction: call it inside UnitOfWork.run');
+    return unit.client;
   }
 
-  /** Resolves when a trivial query succeeds; rejects on failure or after `timeoutMs`. */
+  /** Joins the unit already open in this async context, or opens one. */
+  async inTransaction<T>(work: () => Promise<T>): Promise<T> {
+    const joined = this.units.getStore();
+    if (joined !== undefined) return this.join(joined, work);
+
+    return this.root.$transaction(
+      async (client) => {
+        const unit: Unit = { client, settled: false };
+        try {
+          const result = await this.units.run(unit, work);
+          if (unit.failure !== undefined) throw unit.failure.error;
+          // After a database error the transaction is aborted and COMMIT silently rolls back.
+          // This statement then fails (25P02), so the unit rejects instead of resolving.
+          await client.$queryRaw`SELECT 1`;
+          return result;
+        } finally {
+          unit.settled = true;
+        }
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        maxWait: this.limits.transactionMaxWaitMs,
+        timeout: this.limits.transactionTimeoutMs,
+      },
+    );
+  }
+
+  private async join<T>(unit: Unit, work: () => Promise<T>): Promise<T> {
+    if (unit.settled)
+      throw new Error('The unit of work already finished: await its work before returning');
+    try {
+      return await work();
+    } catch (error) {
+      unit.failure ??= { error };
+      throw error;
+    }
+  }
+
+  /**
+   * Resolves when a trivial query succeeds; rejects on failure or after `timeoutMs`. It uses the
+   * pool directly, not Prisma, so the driver error (ECONNREFUSED, ...) reaches the log intact.
+   */
   async ping(timeoutMs: number): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
@@ -54,7 +140,7 @@ export class PrismaService implements OnModuleDestroy {
       }, timeoutMs);
     });
     // Always attached: if the timeout wins, a late rejection of the query must not go unhandled.
-    const query = this.root.$queryRaw`SELECT 1`;
+    const query = this.pool.query('SELECT 1');
     query.catch(() => undefined);
     try {
       await Promise.race([query, timeout]);
@@ -63,7 +149,10 @@ export class PrismaService implements OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  // After the HTTP server has stopped, so a request still inside a unit finishes first.
+  // (`onModuleDestroy` runs before the server closes.)
+  async onApplicationShutdown(): Promise<void> {
     await this.root.$disconnect();
+    await this.pool.end();
   }
 }

@@ -1,6 +1,11 @@
-import { stdSerializers } from 'pino';
 import { describe, expect, it } from 'vitest';
-import { serializeError } from '../../../../src/shared/logging/error-serializer.js';
+import { Writable } from 'node:stream';
+import pino from 'pino';
+import {
+  maskCredentials,
+  maskLogArguments,
+  serializeError,
+} from '../../../../src/shared/logging/error-serializer.js';
 
 type Serialized = Record<string, unknown>;
 
@@ -102,7 +107,7 @@ describe('serializeError', () => {
 
   // pino runs its own serializer first and passes that result on: the shape that reaches the log.
   it('holds the same guarantees behind the pino error serializer', () => {
-    const serialize = stdSerializers.wrapErrorSerializer(serializeError);
+    const serialize = pino.stdSerializers.wrapErrorSerializer(serializeError);
     const error = Object.assign(new Error('call failed: postgresql://u:pino-pw@h/d'), {
       code: 'ERR_CALL',
       config: { headers: { Authorization: 'Bearer eyJ-pino-token' } },
@@ -115,5 +120,106 @@ describe('serializeError', () => {
     expect(serialized).toContain('postgresql://u:***@h/d');
     expect(serialized).not.toContain('pino-pw');
     expect(serialized).not.toContain('eyJ-pino-token');
+  });
+});
+
+describe('maskCredentials', () => {
+  it.each([
+    ['unencoded @ in the password', 'postgresql://app:LEAK@LEAK@db/x'],
+    ['colon in the password', 'postgresql://app:LEAK:LEAK@db/x'],
+    ['slash in the password', 'postgresql://app:LEAK/LEAK@db/x'],
+    ['hash and question mark in the password', 'postgresql://app:LEAK#LEAK?LEAK@db/x'],
+    ['unencoded @ in the username', 'postgresql://me@corp.com:LEAK@db/x'],
+    ['no username', 'postgresql://:LEAK@db/x'],
+    ['password in the query', 'postgresql://db/x?user=app&password=LEAK'],
+    [
+      'password in the query, user in the authority',
+      'postgresql://app@db/x?password=LEAK&sslmode=require',
+    ],
+    ['sslpassword in the query', 'postgresql://db/x?sslpassword=LEAK'],
+    ['key/value text', 'host=db user=app password=LEAK sslmode=require'],
+    ['quoted key/value text', "host=db password='LEAK LEAK' port=5432"],
+    ['token in a query', 'GET https://api.test/v1?access_token=LEAK&page=2'],
+  ])('masks %s', (_name, text) => {
+    expect(maskCredentials(`failed: ${text} (retrying)`)).not.toContain('LEAK');
+  });
+
+  it('keeps the rest of the text readable', () => {
+    expect(maskCredentials('x postgresql://app:LEAK@db:5432/bank?sslmode=require y')).toBe(
+      'x postgresql://app:***@db:5432/bank?sslmode=require y',
+    );
+    expect(maskCredentials('host=db password=LEAK port=5432')).toBe(
+      'host=db password=*** port=5432',
+    );
+  });
+});
+
+describe('error serializer behind pino', () => {
+  it('keeps the cause and its code that pino flattens before calling the serializer', () => {
+    const serialize = pino.stdSerializers.wrapErrorSerializer(serializeError);
+    const root = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {
+      code: 'ECONNREFUSED',
+      secret: 'drop-me',
+    });
+    const out = serialize(new Error('Database unavailable', { cause: root }));
+
+    expect(out).toMatchObject({ message: 'Database unavailable', cause: { code: 'ECONNREFUSED' } });
+    expect(JSON.stringify(out)).not.toContain('drop-me');
+  });
+});
+
+describe('maskLogArguments', () => {
+  function logger(): { log: pino.Logger; lines: () => string[] } {
+    const lines: string[] = [];
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        lines.push(chunk.toString());
+        done();
+      },
+    });
+    const log = pino(
+      { hooks: { logMethod: maskLogArguments }, serializers: { err: serializeError } },
+      sink,
+    );
+    return { log, lines: () => lines };
+  }
+  const URL_WITH_PASSWORD = 'postgresql://app:LEAK@db/x';
+
+  it.each([
+    [
+      'a plain string',
+      (log: pino.Logger) => {
+        log.error(`failed ${URL_WITH_PASSWORD}`);
+      },
+    ],
+    [
+      'an Error',
+      (log: pino.Logger) => {
+        log.error(new Error(`failed ${URL_WITH_PASSWORD}`));
+      },
+    ],
+    [
+      'an object with err',
+      (log: pino.Logger) => {
+        log.error({ err: new Error(`failed ${URL_WITH_PASSWORD}`) });
+      },
+    ],
+    [
+      'an Error with an explicit message',
+      (log: pino.Logger) => {
+        log.error(new Error('x'), `failed ${URL_WITH_PASSWORD}`);
+      },
+    ],
+  ])('masks credentials logged as %s', (_name, write) => {
+    const { log, lines } = logger();
+    write(log);
+    expect(lines().join('')).not.toContain('LEAK');
+    expect(lines().join('')).toContain('postgresql://app:***@db/x');
+  });
+
+  it('leaves an explicit msg field alone', () => {
+    const { log, lines } = logger();
+    log.error({ msg: 'kept', err: new Error('boom') });
+    expect(JSON.parse(lines()[0] ?? '{}')).toMatchObject({ msg: 'kept' });
   });
 });

@@ -32,19 +32,25 @@ const sink = new Writable({
  */
 export async function createTestApp(
   overrides: Partial<AppConfig> = {},
-  extra: Pick<ModuleMetadata, 'imports' | 'controllers'> = {},
+  extra: Pick<ModuleMetadata, 'imports' | 'controllers'> & {
+    /** Replaces a provider, for example `{ token: DATABASE_LIMITS, value: shortLimits }`. */
+    overrides?: readonly { token: symbol; value: unknown }[];
+  } = {},
 ): Promise<TestApp> {
   const config = testConfig(overrides);
   const lines: string[] = [];
   currentLines = lines;
 
-  const moduleRef = await Test.createTestingModule({
+  let builder = Test.createTestingModule({
     imports: [AppModule.register(config), ...(extra.imports ?? [])],
     controllers: extra.controllers ?? [],
   })
     .overrideProvider(LOG_DESTINATION)
-    .useValue(sink)
-    .compile();
+    .useValue(sink);
+  for (const { token, value } of extra.overrides ?? []) {
+    builder = builder.overrideProvider(token).useValue(value);
+  }
+  const moduleRef = await builder.compile();
 
   const app = moduleRef.createNestApplication<NestNodeApplication>(createHttpAdapter(config), {
     bufferLogs: true,

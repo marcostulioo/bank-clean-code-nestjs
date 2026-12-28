@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
-import { PrismaService } from '../../src/shared/database/prisma.service.js';
+import {
+  DATABASE_LIMITS,
+  DEFAULT_DATABASE_LIMITS,
+  PrismaService,
+} from '../../src/shared/database/prisma.service.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 
@@ -96,6 +100,95 @@ describe('unit of work', () => {
       ).rejects.toThrow();
 
       expect(await labels()).toEqual([]);
+    });
+    it('rejects when a database error was caught inside the work', async () => {
+      await clear();
+
+      // After the failed statement Postgres refuses everything until ROLLBACK: a COMMIT would be
+      // a silent rollback, so the unit must not report success.
+      await expect(
+        uow.run(async () => {
+          await insert('money');
+          await prisma.client.$executeRaw`INSERT INTO note (label) VALUES (${null})`.catch(
+            () => undefined,
+          );
+          return 'ok';
+        }),
+      ).rejects.toThrow();
+
+      expect(await labels()).toEqual([]);
+    });
+
+    it('rejects the outer run when a nested run failed, even if the outer code caught it', async () => {
+      await clear();
+      const failure = new Error('inner failed');
+
+      await expect(
+        uow.run(async () => {
+          await insert('outer');
+          await uow
+            .run(async () => {
+              await insert('inner-partial');
+              throw failure;
+            })
+            .catch(() => undefined);
+          return 'ok';
+        }),
+      ).rejects.toBe(failure);
+
+      expect(await labels()).toEqual([]);
+    });
+
+    it('returns a rejected promise, not a synchronous throw, when the work throws at once', async () => {
+      let top: Promise<unknown> | undefined;
+      expect(() => {
+        top = uow.run(() => {
+          throw new Error('sync top');
+        });
+      }).not.toThrow();
+      await expect(top).rejects.toThrow('sync top');
+
+      await expect(
+        uow.run(async () => {
+          let nested: Promise<unknown> | undefined;
+          expect(() => {
+            nested = uow.run(() => {
+              throw new Error('sync nested');
+            });
+          }).not.toThrow();
+          await expect(nested).rejects.toThrow('sync nested');
+        }),
+      ).rejects.toThrow('sync nested');
+    });
+
+    it('refuses a nested run started after its unit settled', async () => {
+      await clear();
+      let late: Promise<unknown> = Promise.resolve();
+      await uow.run(async () => {
+        await insert('a');
+        // Started inside the run, so it still sees the unit, but fires after it is over.
+        late = new Promise((resolve) => {
+          setTimeout(() => {
+            resolve(uow.run(() => insert('too-late')));
+          }, 100);
+        });
+      });
+
+      await expect(late).rejects.toThrow(/already (finished|settled)/);
+      expect(await labels()).toEqual(['a']);
+    });
+
+    it('rejects a write that is still running after the run settled', async () => {
+      await clear();
+      let late: Promise<unknown> = Promise.resolve();
+      await uow.run(async () => {
+        await insert('a');
+        late = pause(100).then(() => insert('late'));
+        late.catch(() => undefined);
+      });
+
+      await expect(late).rejects.toThrow();
+      expect(await labels()).toEqual(['a']);
     });
   });
 
@@ -206,5 +299,100 @@ describe('unit of work', () => {
       await expect(uow.run(() => Promise.reject(new Error('x')))).rejects.toThrow('x');
       expect(prisma.client).toBe(root);
     });
+    it('exposes the transaction client through `transaction` and refuses outside a run', async () => {
+      expect(() => prisma.transaction).toThrow(/UnitOfWork\.run/);
+      await uow.run(() => {
+        expect(prisma.transaction).toBe(prisma.client);
+        return Promise.resolve();
+      });
+      expect(() => prisma.transaction).toThrow(/UnitOfWork\.run/);
+    });
+  });
+});
+
+describe('unit of work limits', () => {
+  let db: TestDatabase;
+  let testApp: TestApp;
+  let uow: UnitOfWork;
+  let prisma: PrismaService;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    await db.query('CREATE TABLE note (id serial PRIMARY KEY, label text NOT NULL)');
+    testApp = await createTestApp(
+      { databaseUrl: db.url },
+      {
+        overrides: [
+          {
+            token: DATABASE_LIMITS,
+            value: {
+              ...DEFAULT_DATABASE_LIMITS,
+              transactionTimeoutMs: 1_000,
+              statementTimeoutMs: 500,
+              queryTimeoutMs: 1_500,
+            },
+          },
+        ],
+      },
+    );
+    uow = testApp.app.get(UnitOfWork);
+    prisma = testApp.app.get(PrismaService);
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+    await db.drop();
+  });
+
+  const insert = (label: string): Promise<number> =>
+    prisma.client.$executeRaw`INSERT INTO note (label) VALUES (${label})`;
+  const labels = async (): Promise<string[]> =>
+    (await db.query('SELECT label FROM note ORDER BY label')).map((row) => row['label'] as string);
+
+  it('rolls back a run that outlives the transaction timeout', async () => {
+    await db.query('TRUNCATE note');
+
+    await expect(
+      uow.run(async () => {
+        await insert('before');
+        await pause(1_500);
+        await insert('after');
+      }),
+    ).rejects.toThrow();
+
+    expect(await labels()).toEqual([]);
+  });
+
+  it('cuts a statement that waits on another session lock', async () => {
+    await db.query("TRUNCATE note; INSERT INTO note (label) VALUES ('locked')");
+    const holder = db.query("BEGIN; UPDATE note SET label = 'locked'; SELECT pg_sleep(3); COMMIT");
+    await pause(300);
+    const started = performance.now();
+
+    await expect(
+      uow.run(async () => {
+        await prisma.transaction.$queryRaw`SELECT id FROM note FOR UPDATE`;
+      }),
+    ).rejects.toThrow();
+
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await holder;
+  });
+
+  it('rolls back when the connection is killed during the work', async () => {
+    await db.query('TRUNCATE note');
+
+    await expect(
+      uow.run(async () => {
+        await insert('before');
+        await db.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()',
+        );
+        await pause(200);
+        await insert('after');
+      }),
+    ).rejects.toThrow();
+
+    expect(await labels()).toEqual([]);
   });
 });

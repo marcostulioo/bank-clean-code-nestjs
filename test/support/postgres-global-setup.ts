@@ -28,7 +28,15 @@ export default async function setup(project: TestProject): Promise<() => Promise
     const template = new URL(admin);
     template.pathname = `/${TEMPLATE_DATABASE}`;
 
-    await container.exec(['createdb', '-U', container.getUsername(), TEMPLATE_DATABASE]);
+    const created = await container.exec([
+      'createdb',
+      '-U',
+      container.getUsername(),
+      TEMPLATE_DATABASE,
+    ]);
+    if (created.exitCode !== 0) {
+      throw new Error(`createdb ${TEMPLATE_DATABASE} failed: ${created.output}`);
+    }
     // DATABASE_URL is set explicitly: a developer's own value (or .env) must never win here.
     await run('npx', ['prisma', 'migrate', 'deploy'], {
       env: { ...process.env, DATABASE_URL: template.href, CHECKPOINT_DISABLE: '1' },

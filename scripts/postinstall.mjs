@@ -1,6 +1,7 @@
 // Generates the Prisma client after `npm ci`, so `npm run verify` works on a fresh clone.
-// A production install (`npm ci --omit=dev`) has no Prisma CLI: there the client is generated at
-// build time and ships inside dist/, so this script does nothing.
+// `prisma` is a peer dependency of @prisma/client, so even `npm ci --omit=dev` installs the CLI and
+// the client is generated there too. The check only covers an install that pruned it away (for
+// example a production image that deletes dev tooling): the client then ships inside dist/.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import process from 'node:process';

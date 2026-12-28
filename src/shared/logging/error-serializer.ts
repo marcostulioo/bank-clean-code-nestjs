@@ -5,12 +5,16 @@ import type { LogFn, Logger } from 'pino';
 
 const MAX_CAUSE_DEPTH = 3;
 
-// scheme://user:password@host: the password runs to the last "@" of the token, so an unencoded
-// "@" or "/" inside it cannot leave a tail behind. Over-masking beats leaking.
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*):\S*@/gi;
+// scheme://user:password@host. The user may hold an unencoded "@" and the password anything up to
+// the last "@" of the token (":", "/", "#", "?", "@"). Over-masking beats leaking.
+const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^\s:/]*):\S*@/gi;
+// password=..., ?sslpassword=..., &access_token=...: a query string or a key/value connection
+// string. The value is quoted or runs to the next separator.
+const SECRET_PAIR =
+  /\b([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key))=('[^']*'|"[^"]*"|[^&\s'"]+)/gi;
 
-function maskCredentials(text: string): string {
-  return text.replaceAll(URL_CREDENTIALS, '$1:***@');
+export function maskCredentials(text: string): string {
+  return text.replaceAll(URL_CREDENTIALS, '$1:***@').replaceAll(SECRET_PAIR, '$1=***');
 }
 
 interface ErrorLike {
@@ -19,10 +23,12 @@ interface ErrorLike {
   stack?: unknown;
   code?: unknown;
   cause?: unknown;
+  raw?: unknown;
 }
 
-// pino hands a custom `err` serializer the output of its own standard one (a plain object that
-// already folds the causes into `message` and `stack`), not the Error. Both shapes are accepted.
+// pino hands a custom `err` serializer the output of its own standard one: a plain object that
+// folds the causes into `message` and `stack` and drops the `code` of every cause. That object
+// keeps the original error in `raw`, which is what is serialized here.
 function isErrorLike(value: unknown): value is ErrorLike {
   return (
     value instanceof Error ||
@@ -43,6 +49,7 @@ function serializeAt(value: unknown, depth: number): Record<string, unknown> {
       ? { type: 'string', message: maskCredentials(value) }
       : { type: typeof value };
   }
+  if (value.raw instanceof Error) return serializeAt(value.raw, depth);
   const { code, cause, stack } = value;
   return {
     type: typeOf(value),
@@ -61,15 +68,19 @@ export function serializeError(value: unknown): Record<string, unknown> {
 }
 
 /**
- * pino takes the log line's `msg` from the raw error before any serializer runs, so a connection
- * URL in the message would reappear in `msg`. This hook sets that message explicitly, masked.
+ * pino takes the line's `msg` from the raw error and from plain string arguments before any
+ * serializer runs, so a connection URL there would reach the log. This hook masks every string
+ * argument and sets the message of a logged error explicitly, masked.
  */
-export function maskErrorMessage(this: Logger, args: Parameters<LogFn>, method: LogFn): void {
-  const [first, second] = args as unknown[];
+export function maskLogArguments(this: Logger, args: Parameters<LogFn>, method: LogFn): void {
+  const masked = (args as unknown[]).map((arg) =>
+    typeof arg === 'string' ? maskCredentials(arg) : arg,
+  );
+  const [first, second] = masked;
   const error = first instanceof Error ? first : (first as { err?: unknown } | null)?.err;
-  if (second === undefined && error instanceof Error) {
-    method.apply(this, [first, maskCredentials(error.message)] as unknown as Parameters<LogFn>);
-    return;
+  const hasOwnMessage = typeof first === 'object' && first !== null && 'msg' in first;
+  if (second === undefined && !hasOwnMessage && error instanceof Error) {
+    masked[1] = maskCredentials(error.message);
   }
-  method.apply(this, args);
+  method.apply(this, masked as unknown as Parameters<LogFn>);
 }

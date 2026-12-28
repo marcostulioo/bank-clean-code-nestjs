@@ -1,6 +1,10 @@
-import { type Server, type Socket, createServer } from 'node:net';
+import { type Server, type Socket, connect, createServer } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  DATABASE_LIMITS,
+  DEFAULT_DATABASE_LIMITS,
+} from '../../src/shared/database/prisma.service.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 
@@ -107,4 +111,121 @@ describe('health with a database that never answers', () => {
     expect(elapsed).toBeGreaterThanOrEqual(1_900);
     expect(elapsed).toBeLessThan(3_500);
   });
+});
+
+describe('health when the database refuses connections', () => {
+  it('logs the driver cause of the failure, not only the generic message', async () => {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const address = probe.address();
+    if (address === null || typeof address === 'string') throw new Error('no port');
+    await new Promise<void>((resolve) => {
+      probe.close(() => {
+        resolve();
+      });
+    });
+    const testApp = await createTestApp({
+      databaseUrl: `postgresql://u:secret@127.0.0.1:${String(address.port)}/db`,
+    });
+    try {
+      const res = await request(testApp.app.getHttpServer()).get('/health/ready');
+      expect(res.status).toBe(503);
+
+      const line = testApp
+        .logLines()
+        .map((l) => JSON.parse(l) as { level: number; err?: { message?: string; code?: string } })
+        .find(
+          (entry) => entry.level === 50 && entry.err?.message?.includes('Database unavailable'),
+        );
+      expect(JSON.stringify(line)).toContain('ECONNREFUSED');
+      expect(JSON.stringify(line)).not.toContain('secret');
+    } finally {
+      await testApp.close();
+    }
+  });
+});
+
+describe('health when established connections go silent', () => {
+  let db: TestDatabase;
+  let proxy: Server;
+  let testApp: TestApp;
+  const live = new Set<Socket>();
+  const muted = new WeakSet<Socket>();
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    const target = new URL(db.url);
+    // Forwards bytes, except on sockets added to `muted`, which then stay dead for good, like
+    // connections lost behind a NAT or a failover. New connections keep working.
+    proxy = createServer((client) => {
+      live.add(client);
+      client.on('close', () => live.delete(client));
+      client.on('error', () => undefined);
+      const upstream = connect(Number(target.port), target.hostname);
+      upstream.on('error', () => undefined);
+      client.on('data', (chunk) => {
+        if (!muted.has(client)) upstream.write(chunk);
+      });
+      upstream.on('data', (chunk) => {
+        if (!muted.has(client)) client.write(chunk);
+      });
+      client.on('close', () => upstream.destroy());
+      upstream.on('close', () => {
+        if (!muted.has(client)) client.destroy();
+      });
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const address = proxy.address();
+    if (address === null || typeof address === 'string') throw new Error('no port');
+    const url = new URL(db.url);
+    url.hostname = '127.0.0.1';
+    url.port = String(address.port);
+    testApp = await createTestApp(
+      { databaseUrl: url.href },
+      {
+        overrides: [
+          {
+            token: DATABASE_LIMITS,
+            value: { ...DEFAULT_DATABASE_LIMITS, statementTimeoutMs: 800, queryTimeoutMs: 1_000 },
+          },
+        ],
+      },
+    );
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+    for (const socket of live) socket.destroy();
+    await new Promise<void>((resolve) => {
+      proxy.close(() => {
+        resolve();
+      });
+    });
+    await db.drop();
+  });
+
+  const ready = async (): Promise<number> =>
+    (await request(testApp.app.getHttpServer()).get('/health/ready')).status;
+
+  it('answers 503 while the network is silent and 200 again once it is back', async () => {
+    // Fill the pool, as real traffic would, so every connection is an old one.
+    expect(await Promise.all(Array.from({ length: 12 }, ready))).toEqual(Array(12).fill(200));
+    for (const socket of live) muted.add(socket);
+
+    // Polls that land on a dead connection fail within the bound; they must not hold a slot forever.
+    for (let round = 0; round < 3; round += 1) {
+      const statuses = await Promise.all(Array.from({ length: 12 }, ready));
+      if (round === 0) expect(statuses).toContain(503);
+    }
+
+    // The network is back: new connections work, the dead ones must have been discarded.
+    let status = 0;
+    const deadline = performance.now() + 8_000;
+    while (status !== 200 && performance.now() < deadline) {
+      status = await ready();
+      if (status !== 200) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    expect(status).toBe(200);
+    expect(await Promise.all(Array.from({ length: 12 }, ready))).toEqual(Array(12).fill(200));
+  }, 60_000);
 });
