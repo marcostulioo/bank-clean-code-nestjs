@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { DiscoveryModule } from '@nestjs/core';
 import { ApiExcludeEndpoint } from '@nestjs/swagger';
 import { createHash } from 'node:crypto';
 import request from 'supertest';
@@ -9,6 +10,7 @@ import { Public } from '../../src/shared/http/public.decorator.js';
 import { TEST_PASSWORD, signUp } from '../support/auth.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
+import { registeredRoutes } from '../support/routes.js';
 import { testConfig } from '../support/test-config.js';
 
 const NO_RATE_LIMIT = { limit: 10_000, ttlSeconds: 60, authLimit: 10_000 };
@@ -40,7 +42,7 @@ class ProbeController {
     return user;
   }
 
-  /** A mistake: nobody is authenticated here. Hidden from OpenAPI to stay out of the route test. */
+  /** A mistake: nobody is authenticated here. Hidden from OpenAPI, which must not hide it from the route test. */
   @Public()
   @ApiExcludeEndpoint()
   @Get('public-caller')
@@ -57,7 +59,7 @@ describe('auth', () => {
     db = await createTestDatabase();
     testApp = await createTestApp(
       { databaseUrl: db.url, rateLimit: NO_RATE_LIMIT },
-      { controllers: [ProbeController] },
+      { imports: [DiscoveryModule], controllers: [ProbeController] },
     );
   });
 
@@ -170,6 +172,12 @@ describe('auth', () => {
       },
     );
 
+    it('refuses to log in with 129 characters before hashing them', async () => {
+      const res = await post('login', { email: 'a@example.com', password: 'x'.repeat(129) });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ errors: [{ path: 'password' }] });
+    });
+
     it('answers an unknown email and a wrong password identically', async () => {
       await signUp(testApp.app, 'known@example.com');
       const wrong = await post('login', { email: 'known@example.com', password: 'wrong password' });
@@ -181,6 +189,45 @@ describe('auth', () => {
         requestId: undefined,
       });
       expect(withoutId(unknown)).toEqual(withoutId(wrong));
+    });
+  });
+
+  describe('stored email', () => {
+    const insert = (email: string): Promise<unknown> =>
+      db.query(
+        `INSERT INTO users (id, email, password_hash, created_at) VALUES (gen_random_uuid(), '${email}', 'x', now())`,
+      );
+
+    it.each(['Case@example.com', 'case@Example.com', 'CAFÉ@example.com', 'É@example.com'])(
+      'is refused by the database when it is not lowercase: %s',
+      async (email) => {
+        await expect(insert(email)).rejects.toThrow(/users_email_normalised/);
+      },
+    );
+
+    it.each([
+      ' case@example.com',
+      'case@example.com ',
+      '\tcase@example.com',
+      'a\u00a0b@example.com',
+    ])('is refused by the database when it holds white space: %j', async (email) => {
+      await expect(insert(email)).rejects.toThrow(/users_email_normalised/);
+    });
+
+    it.each(['CAFÉ@Example.com', 'ΟΔΟΣ@example.com', 'İstanbul@example.com'])(
+      'is accepted by the database once the domain has normalised it: %s',
+      async (email) => {
+        const res = await post('register', { email, password: TEST_PASSWORD });
+        expect(res.status).toBe(201);
+      },
+    );
+
+    it('that the domain would refuse is our fault: 500, not 400', async () => {
+      const { accessToken, userId } = await signUp(testApp.app);
+      await db.query(`UPDATE users SET email = 'broken-${userId}' WHERE id = '${userId}'`);
+      const res = await me(`Bearer ${accessToken}`);
+      expect(res.body).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
+      expect(testApp.logLines().join('\n')).toContain(`User ${userId}`);
     });
   });
 
@@ -213,6 +260,27 @@ describe('auth', () => {
       ).toEqual([]);
     });
 
+    it('answers 500 and no session when the revocation itself fails', async () => {
+      const { refreshToken, userId } = await signUp(testApp.app);
+      const newest = ((await refresh(refreshToken)).body as SessionBody).refreshToken;
+      await db.query(`
+        CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+          $$ BEGIN RAISE EXCEPTION 'revocation refused'; END $$;
+        CREATE TRIGGER refuse_revocation BEFORE UPDATE OF revoked_at ON refresh_tokens
+          FOR EACH ROW WHEN (NEW.user_id = '${userId}') EXECUTE FUNCTION refuse();
+      `);
+      try {
+        const res = await refresh(refreshToken);
+        expect(res.status).toBe(500);
+        expect(res.text).not.toContain('Token"');
+      } finally {
+        await db.query('DROP TRIGGER refuse_revocation ON refresh_tokens; DROP FUNCTION refuse()');
+      }
+      // The reuse is caught as soon as the database works again.
+      expect((await refresh(refreshToken)).status).toBe(401);
+      expect((await refresh(newest)).status).toBe(401);
+    });
+
     it('refuses an expired token', async () => {
       const { refreshToken, userId } = await signUp(testApp.app);
       await db.query(
@@ -235,20 +303,10 @@ describe('auth', () => {
     ];
 
     it('answers 401 without a token on every route that is not public', async () => {
-      const { paths } = (await http().get('/docs-json')).body as {
-        paths: Record<
-          string,
-          Partial<Record<'get' | 'post' | 'put' | 'patch' | 'delete', unknown>>
-        >;
-      };
-      const routes = Object.entries(paths).flatMap(([path, operations]) =>
-        (['get', 'post', 'put', 'patch', 'delete'] as const)
-          .filter((method) => method in operations)
-          .map((method) => ({ method, path })),
-      );
+      const routes = registeredRoutes(testApp.app);
       const open: string[] = [];
       for (const { method, path } of routes) {
-        const url = path.replaceAll(/\{\w+\}/g, '0b0c7e0e-5f0a-4c59-8f43-2a3f6a1f7c11');
+        const url = path.replaceAll(/:\w+/g, '0b0c7e0e-5f0a-4c59-8f43-2a3f6a1f7c11');
         const res = await http()[method](url);
         if (res.status !== 401) open.push(`${method.toUpperCase()} ${path}`);
         else expect(res.body).toMatchObject({ status: 401, code: 'INVALID_ACCESS_TOKEN' });
@@ -256,7 +314,16 @@ describe('auth', () => {
 
       expect(routes).toContainEqual({ method: 'get', path: '/v1/probe/forgotten' });
       expect(routes).toContainEqual({ method: 'get', path: '/v1/auth/me' });
-      expect(open.sort()).toEqual(PUBLIC_ROUTES);
+      // The hidden probe proves that a public route cannot escape this list by leaving the docs.
+      expect(open.sort()).toEqual([...PUBLIC_ROUTES, 'GET /v1/probe/public-caller'].sort());
+    });
+
+    it('checks at least every documented route', async () => {
+      const { paths } = (await http().get('/docs-json')).body as { paths: Record<string, object> };
+      const known = registeredRoutes(testApp.app).map(({ path }) =>
+        path.replaceAll(/:(\w+)/g, '{$1}'),
+      );
+      expect(known).toEqual(expect.arrayContaining(Object.keys(paths)));
     });
 
     const { jwt } = testConfig();
@@ -287,6 +354,7 @@ describe('auth', () => {
       const res = await me(`Bearer ${sign(userId, options)}`);
       expect(res.body).toMatchObject({ status: 401, code: 'INVALID_ACCESS_TOKEN' });
       expect(res.headers['content-type']).toMatch(/^application\/problem\+json/);
+      expect(res.headers['www-authenticate']).toBe('Bearer');
     });
 
     it('refuses a header that is not one bearer token', async () => {
@@ -390,6 +458,26 @@ describe('auth secrets', () => {
       ];
       expect(failures.map((res) => res.status)).toEqual([401, 409, 400, 401, 400, 401]);
 
+      // The secret is where the JSON breaks: V8 quotes that part of the input in its message.
+      const malformed = [
+        ['login', `{"email":"${email}","password":hunter2secret99}`],
+        ['register', `{"email":"${email}","password":"hunter2secret99}`],
+        ['refresh', `{"refreshToken":${second.refreshToken}}`],
+        ['logout', second.refreshToken],
+      ] as const;
+      for (const [path, body] of malformed) {
+        const res = await http
+          .post(`/v1/auth/${path}`)
+          .set('Content-Type', 'application/json')
+          .send(body);
+        expect(res.body).toMatchObject({
+          status: 400,
+          detail: 'The request body is not valid JSON',
+        });
+        expect(res.text).not.toContain('hunter2');
+        expect(res.text).not.toContain(second.refreshToken.slice(0, 6));
+      }
+
       await db.query('ALTER TABLE users RENAME TO users_gone');
       await db.query('ALTER TABLE refresh_tokens RENAME TO refresh_tokens_gone');
       failures.push(
@@ -411,8 +499,10 @@ describe('auth secrets', () => {
         TEST_PASSWORD,
         'a wrong password',
         'too short',
+        'hunter2',
         first.refreshToken,
         second.refreshToken,
+        second.refreshToken.slice(0, 6),
         signature(first.accessToken),
         signature(second.accessToken),
         stored?.['password_hash'] as string,

@@ -122,19 +122,51 @@ describe('ProblemDetailsFilter', () => {
     });
   });
 
-  it('maps errors raised by the body parser, which carry a status and no HttpException', () => {
-    const tooLarge = Object.assign(new Error('request entity too large'), {
-      status: 413,
-      statusCode: 413,
-      expose: true,
-    });
+  // The message of a library may quote the request, so only the status and the type are used. Nest's
+  // adapter hands such an error over inside an HttpException that repeats its message.
+  describe.each<[string, (error: Error, status: number) => unknown]>([
+    ['as it was raised', (error) => error],
+    [
+      'wrapped by the adapter',
+      (error, status) => new HttpException(error.message, status, { cause: error }),
+    ],
+  ])('an error of the body parser, %s', (_name, wrap) => {
+    const parserError = (status: number, type?: string): unknown =>
+      wrap(
+        Object.assign(new Error('echo: hunter2'), {
+          status,
+          statusCode: status,
+          expose: true,
+          type,
+        }),
+        status,
+      );
 
-    expect(respondTo(tooLarge)?.body).toMatchObject({
-      status: 413,
-      title: 'Payload Too Large',
-      code: 'PAYLOAD_TOO_LARGE',
-      detail: 'request entity too large',
+    it.each([
+      [400, 'entity.parse.failed', 'BAD_REQUEST', 'The request body is not valid JSON'],
+      [413, 'entity.too.large', 'PAYLOAD_TOO_LARGE', 'The request body is too large'],
+      [400, 'request.aborted', 'BAD_REQUEST', 'The request was aborted'],
+      [400, 'something.new', 'BAD_REQUEST', 'Bad Request'],
+      [415, undefined, 'UNSUPPORTED_MEDIA_TYPE', 'Unsupported Media Type'],
+    ])('%i %s gets a fixed detail', (status, type, code, detail) => {
+      const sent = respondTo(parserError(status, type));
+      expect(sent?.body).toMatchObject({ status, code, detail });
+      expect(sent?.raw).not.toContain('hunter2');
     });
+  });
+
+  it('keeps the message of an HttpException written by the application, whatever its cause', () => {
+    const exception = new HttpException('Written for the client', 400, {
+      cause: new Error('internal'),
+    });
+    expect(respondTo(exception)?.body).toMatchObject({ detail: 'Written for the client' });
+  });
+
+  it('tells the client how to authenticate on a 401, and only there', () => {
+    respondTo(new SampleError('unauthenticated'));
+    expect(lastRes.getHeader('www-authenticate')).toBe('Bearer');
+    respondTo(new SampleError('forbidden'));
+    expect(lastRes.getHeader('www-authenticate')).toBeUndefined();
   });
 
   it('answers 500 INTERNAL_ERROR for an unknown error, logs the cause and hides it from the client', () => {

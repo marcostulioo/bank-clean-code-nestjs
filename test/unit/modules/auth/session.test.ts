@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EMAIL, PASSWORD, authFixture } from './auth-fixture.js';
 
 const REFUSED = { code: 'INVALID_REFRESH_TOKEN', kind: 'unauthenticated' };
@@ -38,6 +38,25 @@ describe('RefreshSession', () => {
     expect(refreshTokens.stored).toHaveLength(3);
     expect(refreshTokens.stored.every((row) => row.revokedAt !== undefined)).toBe(true);
     await expect(refresh(newest.refreshToken)).rejects.toMatchObject(REFUSED);
+  });
+
+  it('revokes in the unit that found the reuse, so nothing can fail between the two', async () => {
+    const { session, refresh, uow } = await signedIn();
+    await refresh(session.refreshToken);
+    const run = vi.spyOn(uow, 'run');
+
+    await expect(refresh(session.refreshToken)).rejects.toMatchObject(REFUSED);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('never answers with a session when the revocation fails', async () => {
+    const { session, refresh, refreshTokens } = await signedIn();
+    await refresh(session.refreshToken);
+    const failure = new Error('database down');
+    vi.spyOn(refreshTokens, 'revokeFamily').mockRejectedValueOnce(failure);
+
+    await expect(refresh(session.refreshToken)).rejects.toBe(failure);
+    expect(refreshTokens.stored).toHaveLength(2);
   });
 
   it('leaves the other sessions of the user alone when it revokes a family', async () => {

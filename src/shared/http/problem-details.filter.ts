@@ -16,11 +16,27 @@ type Problem = Pick<ProblemDetails, 'status' | 'code' | 'detail' | 'errors'>;
 
 const UNEXPECTED: Problem = { status: 500, code: 'INTERNAL_ERROR', detail: 'Unexpected error' };
 
-// body-parser and similar middleware raise plain errors that carry a status instead of an HttpException.
-// Only `expose === true` marks the message as written for the client: an upstream SDK error can
-// also carry a 4xx status, and its message may name keys or hosts.
-function statusOfHttpError(error: unknown): number | undefined {
-  if (!(error instanceof Error)) return undefined;
+// The message of a library is never sent: V8 quotes the input it could not parse, so malformed JSON
+// would echo a password or a token. Errors of the body parser carry one of these types.
+const BODY_ERROR_DETAILS: Record<string, string> = {
+  'entity.parse.failed': 'The request body is not valid JSON',
+  'entity.too.large': 'The request body is too large',
+  'encoding.unsupported': 'The content encoding of the request body is not supported',
+  'charset.unsupported': 'The charset of the request body is not supported',
+  'request.size.invalid': 'The request body does not match its Content-Length',
+  'request.aborted': 'The request was aborted',
+  'stream.error': 'The request body could not be read',
+};
+
+function libraryProblem(status: number, error: Error & { type?: unknown }): Problem {
+  const known = typeof error.type === 'string' ? BODY_ERROR_DETAILS[error.type] : undefined;
+  return { status, code: codeFor(status), detail: known ?? titleFor(status) };
+}
+
+// Middleware raises plain errors that carry a status instead of an HttpException. Only
+// `expose === true` marks the status as meant for the client: the error of an upstream SDK can also
+// carry a 4xx status, and that one is our failure, not the client's.
+function statusOfHttpError(error: Error): number | undefined {
   const { status, statusCode, expose } = error as Error & Record<string, unknown>;
   const value = statusCode ?? status;
   if (expose !== true || typeof value !== 'number' || value < 400 || value > 499) return undefined;
@@ -41,15 +57,18 @@ function toProblem(exception: unknown): Problem {
   }
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
+    const { cause } = exception;
+    // Nest's adapter hands a library error over like this: its message, with the error as cause.
+    if (status < 500 && cause instanceof Error && cause.message === exception.message) {
+      return libraryProblem(status, cause);
+    }
     // A 5xx message is for the log: it is often written about the failing dependency.
     const detail = status >= 500 ? UNEXPECTED.detail : exception.message;
     return { status, code: codeFor(status), detail };
   }
+  if (!(exception instanceof Error)) return UNEXPECTED;
   const status = statusOfHttpError(exception);
-  if (status !== undefined && exception instanceof Error) {
-    return { status, code: codeFor(status), detail: exception.message };
-  }
-  return UNEXPECTED;
+  return status === undefined ? UNEXPECTED : libraryProblem(status, exception);
 }
 
 /**
@@ -88,6 +107,8 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     };
     res.statusCode = problem.status;
     res.setHeader('Content-Type', PROBLEM_CONTENT_TYPE);
+    // RFC 9110 requires a 401 to name the scheme that would be accepted.
+    if (problem.status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
     res.end(JSON.stringify(body));
   }
 }

@@ -27,6 +27,7 @@ export function authFixture() {
   const generator = new SequentialRefreshTokenGenerator();
   return {
     clock,
+    uow,
     users,
     refreshTokens,
     hasher,

@@ -37,5 +37,7 @@ export class PrismaUserRepository extends UserRepository {
 }
 
 function toUser({ id, email, passwordHash, createdAt }: UserRow): User {
+  // Email.parse alone would blame the client (400) for a row that something else wrote.
+  if (!Email.isValid(email)) throw new Error(`User ${id} has an invalid email in the database`);
   return { id, email: Email.parse(email), passwordHash, createdAt };
 }

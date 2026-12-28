@@ -158,6 +158,45 @@ describe('platform', () => {
       expect(res.body).toMatchObject({ status: 400, requestId: res.headers['x-request-id'] });
     });
 
+    it.each([
+      ['malformed JSON', {}, '{"name":marker99}', 400, 'The request body is not valid JSON'],
+      ['a body that is not JSON at all', {}, 'marker99', 400, 'The request body is not valid JSON'],
+      [
+        'an unknown charset',
+        { 'Content-Type': 'application/json; charset=utf-marker99' },
+        '{}',
+        415,
+        'The charset of the request body is not supported',
+      ],
+      [
+        'an unknown content encoding',
+        { 'Content-Encoding': 'marker99' },
+        '{}',
+        415,
+        'The content encoding of the request body is not supported',
+      ],
+      [
+        'a body that is not gzip as announced',
+        { 'Content-Encoding': 'gzip' },
+        'marker99',
+        400,
+        'The request body could not be read',
+      ],
+    ])(
+      'answers %s with a fixed detail that echoes nothing',
+      async (_n, headers, body, status, detail) => {
+        const { logLines } = await boot();
+        const res = await http()
+          .post('/v1/probe/echo')
+          .set({ 'Content-Type': 'application/json', ...headers })
+          .send(body);
+
+        expect(res.body).toMatchObject({ status, detail });
+        expect(res.text).not.toContain('marker99');
+        expect(logLines().join('\n')).not.toContain('marker99');
+      },
+    );
+
     it('refuses an unknown body field with VALIDATION_FAILED and its path', async () => {
       await boot();
       const res = await http().post('/v1/probe/echo').send({ name: 'ana', extra: 1 });

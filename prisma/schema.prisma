@@ -12,6 +12,7 @@ datasource db {
 // auth
 model User {
   id            String         @id @db.Uuid
+  /// Trimmed and lowercase: the CHECK `users_email_normalised` in the migration enforces it.
   email         String         @unique
   passwordHash  String         @map("password_hash")
   createdAt     DateTime       @map("created_at") @db.Timestamptz(3)
