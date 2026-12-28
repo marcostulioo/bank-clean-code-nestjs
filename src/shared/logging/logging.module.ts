@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import pino from 'pino';
 import { AppConfig } from '../config/app-config.js';
+import { maskErrorMessage, serializeError } from './error-serializer.js';
 
 /** Where log lines are written. A token so tests can capture them instead of reading stdout. */
 export const LOG_DESTINATION = Symbol('LOG_DESTINATION');
@@ -51,7 +52,9 @@ function isHealthPath(url: string | undefined): boolean {
         pinoHttp: [
           {
             level: config.logLevel,
+            hooks: { logMethod: maskErrorMessage },
             serializers: {
+              err: serializeError,
               req: serializeRequest,
               // Response headers (CSP, HSTS...) are identical on every line: noise, not signal.
               res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),

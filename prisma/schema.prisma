@@ -1,0 +1,10 @@
+// Business models arrive with the modules that own them. Until then the schema holds only the
+// generator and the datasource; the connection URL lives in prisma.config.ts.
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

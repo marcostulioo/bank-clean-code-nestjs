@@ -41,6 +41,19 @@ class ProbeController {
     throw new Error('connect ECONNREFUSED db.internal:5432');
   }
 
+  @Get('leaky-client')
+  leakyClient(): never {
+    throw Object.assign(new Error('Request failed with status code 401'), {
+      code: 'ERR_BAD_REQUEST',
+      config: { headers: { Authorization: 'Bearer eyJ-client-secret-token' } },
+    });
+  }
+
+  @Get('leaky-url')
+  leakyUrl(): never {
+    throw new Error('connect failed: postgresql://app:url-secret-pw@db.internal:5432/bank');
+  }
+
   @Get('second')
   second(): { ok: true } {
     return { ok: true };
@@ -262,6 +275,20 @@ describe('platform', () => {
       ]) {
         expect(output).not.toContain(secret);
       }
+    });
+
+    it('keeps credentials carried by an error out of the log', async () => {
+      const { logLines } = await boot();
+
+      await http().get('/v1/probe/leaky-client');
+      await http().get('/v1/probe/leaky-url');
+
+      const output = logLines().join('\n');
+      expect(output).toContain('Request failed with status code 401');
+      expect(output).toContain('ERR_BAD_REQUEST');
+      expect(output).toContain('postgresql://app:***@db.internal:5432/bank');
+      expect(output).not.toContain('eyJ-client-secret-token');
+      expect(output).not.toContain('url-secret-pw');
     });
 
     it('never writes a request body to the log', async () => {

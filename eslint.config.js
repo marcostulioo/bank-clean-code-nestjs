@@ -19,7 +19,14 @@ const envImports = ['node:process', 'process'].map((name) => ({
 
 export default defineConfig(
   {
-    ignores: ['dist/**', 'coverage/**', 'reports/**', '.stryker-tmp/**', 'test/arch/fixtures/**'],
+    ignores: [
+      'src/generated/**',
+      'dist/**',
+      'coverage/**',
+      'reports/**',
+      '.stryker-tmp/**',
+      'test/arch/fixtures/**',
+    ],
   },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,

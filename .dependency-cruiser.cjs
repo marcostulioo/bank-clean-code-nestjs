@@ -152,7 +152,8 @@ module.exports = {
     },
   ],
   options: {
-    doNotFollow: { path: 'node_modules' },
+    // The generated client is a leaf: its own imports are not ours to police.
+    doNotFollow: { path: 'node_modules|^src/generated/' },
     // Count `import type` too: a type dependency is still a dependency.
     tsPreCompilationDeps: true,
     tsConfig: { fileName: 'tsconfig.json' },

@@ -6,3 +6,4 @@ docs
 .superpowers
 .stryker-tmp
 reports
+src/generated
