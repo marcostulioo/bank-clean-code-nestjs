@@ -103,12 +103,13 @@ generic detail, and the cause goes only to the log.
 | not_found | 404 |
 | conflict | 409 |
 | rule_violation | 422 |
-| (not a domain error) waited too long for a database connection or a lock | 503 |
+| (not a domain error) waited too long for a database connection or a lock inside a unit of work | 503 |
 
 The 503 has the code `SERVICE_UNAVAILABLE` and a `Retry-After` header. It means that the work gave up
 before its commit and that nothing was kept, so retrying is safe, and for the money routes the retry
 must send the same `Idempotency-Key`. A commit that fails without an answer is a 500 instead, because
-its outcome is unknown; there too, a retry with the same key is safe and settles it.
+its outcome is unknown; there too, a retry with the same key is safe and settles it. The rule covers
+only waits inside a unit of work: a read outside one that waits too long still answers 500.
 
 ### Auth
 
