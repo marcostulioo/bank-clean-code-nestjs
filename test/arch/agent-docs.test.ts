@@ -17,22 +17,75 @@ function codeWords(text: string): string[] {
   return [...spans, ...blocks].flatMap((span) => span.split(/\s+/)).filter(Boolean);
 }
 
-/** The files and folders the text names that are not on disk, and the npm scripts that do not exist. */
+/**
+ * The files and folders the text names that are not on disk, and the npm scripts that do not exist.
+ * A path with a placeholder (`src/modules/<name>/index.ts`) is checked up to the folder before it.
+ */
 function brokenReferences(
   text: string,
   scripts: readonly string[],
   exists: (path: string) => boolean,
 ): string[] {
-  const missing = codeWords(text)
+  const words = codeWords(text)
     .map((word) => word.replace(/[,.;:]+$/, ''))
-    .filter((word) => !word.startsWith('/') && !word.startsWith('http') && !PLACEHOLDER.test(word))
-    .filter((word) => word.includes('/') || FILE.test(word))
-    .filter((word) => /^[\w.@/-]+$/.test(word) && !exists(word));
-  const unknownScripts = [...text.matchAll(/npm run ([\w:-]+)/g)]
+    .filter((word) => !/^(\/|\.\/|http)/.test(word));
+  const missing = words.flatMap((word) => {
+    if (PLACEHOLDER.test(word)) {
+      const before = word.slice(0, word.search(PLACEHOLDER));
+      const folder = before.slice(0, before.lastIndexOf('/') + 1);
+      return folder !== '' && /^[\w.@/-]+$/.test(folder) && !exists(folder) ? [word] : [];
+    }
+    const isPath = word.includes('/') || FILE.test(word);
+    return isPath && /^[\w.@/-]+$/.test(word) && !exists(word) ? [word] : [];
+  });
+  const unknownScripts = [...text.matchAll(/npm run (?:--silent )?([\w:-]+)/g)]
     .map((match) => match[1] ?? '')
     .filter((name) => !scripts.includes(name))
     .map((name) => `npm run ${name}`);
   return [...new Set([...missing, ...unknownScripts])];
+}
+
+const SYMBOL = /^@?([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?(?:\(.*\))?$/;
+
+/**
+ * Code symbols named in backticks (`UnitOfWork.run`, `@Public()`, `provideUseCase`) that no file of
+ * `src` or `test` mentions. Plain lowercase words are prose, not symbols, and are skipped.
+ */
+function missingSymbols(text: string, known: ReadonlySet<string>): string[] {
+  const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((match) => (match[1] ?? '').trim());
+  return [
+    ...new Set(
+      spans.flatMap((span) => {
+        const match = SYMBOL.exec(span);
+        if (match === null || !/[A-Z(@]/.test(span)) return [];
+        const names = [match[1], match[2]].filter((name) => name !== undefined);
+        return names.some((name) => !known.has(name)) ? [span] : [];
+      }),
+    ),
+  ];
+}
+
+function sourceWords(): Set<string> {
+  const words = new Set<string>();
+  const visit = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'generated' && entry.name !== 'fixtures') visit(path);
+      } else if (entry.name.endsWith('.ts')) {
+        for (const word of readFileSync(path, 'utf8').match(/[A-Za-z_$][\w$]*/g) ?? [])
+          words.add(word);
+      }
+    }
+  };
+  visit(join(root, 'src'));
+  visit(join(root, 'test'));
+  // Names that live outside the TypeScript code but that the recipes mention.
+  for (const file of ['prisma/schema.prisma', '.env.example', 'compose.yaml', 'scripts/smoke.sh']) {
+    for (const word of readFileSync(join(root, file), 'utf8').match(/[A-Za-z_$][\w$]*/g) ?? [])
+      words.add(word);
+  }
+  return words;
 }
 
 const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
@@ -40,6 +93,7 @@ const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 };
 const scripts = Object.keys(packageJson.scripts);
 const onDisk = (path: string): boolean => existsSync(join(root, path));
+const known = sourceWords();
 
 const documents = [
   'AGENTS.md',
@@ -53,6 +107,7 @@ describe('agent documents', () => {
     const text = [
       'Edit `src/modules/nope/nope.ts` and `README.md`, then run `npm run nope`.',
       'Create `src/modules/<name>/index.ts` and run `npm run verify`.',
+      'Create `src/nowhere/<name>/index.ts` and `prisma/migrations/<timestamp>_<name>/migration.sql`.',
       '```',
       'npm run verify:fast && npm run test:nothing',
       '```',
@@ -60,9 +115,21 @@ describe('agent documents', () => {
 
     expect(brokenReferences(text, scripts, onDisk)).toEqual([
       'src/modules/nope/nope.ts',
+      'src/nowhere/<name>/index.ts',
       'npm run nope',
       'npm run test:nothing',
     ]);
+  });
+
+  it('finds a symbol that no file mentions', () => {
+    const text = 'Use `UnitOfWork.run`, `@Public()`, `vanishedHelper(1)`, `Nope.run` and `prose`.';
+    const mentioned = new Set(['UnitOfWork', 'run', 'Public']);
+
+    expect(missingSymbols(text, mentioned)).toEqual(['vanishedHelper(1)', 'Nope.run']);
+  });
+
+  it.each(documents)('%s names only code symbols that exist', (path) => {
+    expect(missingSymbols(readFileSync(join(root, path), 'utf8'), known)).toEqual([]);
   });
 
   it.each(documents)('%s names only files and npm scripts that exist', (path) => {

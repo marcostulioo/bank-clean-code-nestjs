@@ -48,6 +48,30 @@ export default defineConfig(
     },
   },
   {
+    // The current time comes from the Clock port, so a rule about time can be tested without waiting.
+    // This block replaces the `no-restricted-syntax` list above, so it repeats the env selectors.
+    files: [
+      'src/modules/*/domain/**',
+      'src/modules/*/application/**',
+      'src/shared/domain/**',
+      'src/shared/application/**',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...globalEnvSelectors,
+        {
+          selector: "NewExpression[callee.name='Date'][arguments.length=0]",
+          message: 'Take the time from the Clock port, not new Date().',
+        },
+        {
+          selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']",
+          message: 'Take the time from the Clock port, not Date.now().',
+        },
+      ],
+    },
+  },
+  {
     files: ['src/shared/config/**', 'test/support/**'],
     rules: {
       'no-restricted-properties': 'off',

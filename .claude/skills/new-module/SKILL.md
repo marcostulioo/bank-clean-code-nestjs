@@ -9,29 +9,42 @@ Shape to copy: `src/modules/auth/auth.module.ts` (how a module wires ports, adap
 cases). Read it, then the files next to it that your module also needs.
 
 Replace `<name>` with the module folder (lowercase, one word, `notes`) and `<Entity>` with the
-singular entity (`Note`). A module folder holds only the folders `domain`, `application`, `infra`
+singular entity. A module folder holds only the folders `domain`, `application`, `infra`
 and `http`, plus three files, all named in the steps below; `npm run arch` fails on anything else.
 Run `npm run verify:fast` after each step.
 
 1. Table in `prisma/schema.prisma`: a `// <name>` comment above the model, ids as
    `@id @db.Uuid`, columns with `@map("snake_case")`, times as `@db.Timestamptz(3)`, the table
-   with `@@map("<name>")`. A row owned by a user gets `ownerId`, a relation to `User` with an `onDelete` you chose on
+   with `@@map("<name>")`. A row owned by a user gets a column for the owner's id, a relation to `User` with an `onDelete` you chose on
    purpose (`Cascade` deletes the rows with the user), and the opposite field in the `User` model
    (`notes Note[]`); Prisma refuses the schema without it. Copy the style of the `User` model. A rule Prisma cannot express (CHECK) is added by hand in step 2.
-2. Migration, against the compose database:
+2. Migration, against the compose database. `npm run db:migrate` (`prisma migrate dev`) asks
+   questions and refuses to run in a shell without a terminal, so use `db:diff`, which only prints SQL:
    ```
    npm run setup
    docker compose up --detach --wait db
-   npm run db:migrate -- --create-only --name <name>
+   npm run db:deploy
+   dir=prisma/migrations/$(date -u +%Y%m%d%H%M%S)_<name>
+   mkdir "$dir"
+   npm run --silent db:diff > "$dir/migration.sql"
    ```
-   `npm run setup` writes `.env` once. When port 5432 is taken, set `DB_PORT` in `.env` and use
-   the same port in `DATABASE_URL`. `--create-only` writes
-   `prisma/migrations/<timestamp>_<name>/migration.sql` without applying it. Read the SQL and add the
-   hand-written constraints for the invariants of the entity (a CHECK) at its end. Then run
-   `npm run db:migrate`, which applies it, then `npm run db:generate` for the client (Prisma 7 does
-   not generate after a migration), and commit the migration folder.
-   A migration that was applied is never edited afterwards. The e2e tests run every migration on a
-   fresh database, so they pick it up without a change.
+   `npm run setup` writes `.env` once. `db:deploy` first brings a new database to the state of the
+   existing migrations: `db:diff` compares the database with the schema, so on an empty one it would print every table. When port 5432 is taken, set `DB_PORT` in `.env` and use
+   the same port in `DATABASE_URL`. `--silent` keeps the npm banner out of the file. Read the SQL
+   and add at its end the hand-written constraints for the invariants of the entity (a CHECK).
+   Then apply it, rebuild the client and confirm that schema and database match:
+   ```
+   npm run db:deploy
+   npm run db:generate
+   npm run --silent db:diff -- --exit-code
+   ```
+   The last command must exit 0 and print `-- This is an empty migration.`; exit 2 means the
+   database still differs from `prisma/schema.prisma`. Prisma 7 does not generate the client after
+   a migration, hence `db:generate`. Commit the migration folder; a migration that was applied is
+   never edited, so write a new one. Adding a value to an existing enum: Postgres refuses to use
+   the new value in the same transaction that adds it, and each migration is one transaction, so
+   a migration that adds the value must not also use it (insert or update rows in a second one).
+   The e2e tests run every migration on a fresh database, so they pick it up without a change.
 3. Domain: `src/modules/<name>/domain/<entity>.ts` (the entity and its rules, no imports from
    outside `domain` and `src/shared/domain`) and `src/modules/<name>/domain/errors.ts`
    (`DomainError` subclasses, each with a unique `code` and a `kind`).
