@@ -38,6 +38,14 @@ describe('parseEnv defaults', () => {
     expect(parseEnv(validEnv({ OPENAPI_ENABLED: 'false' })).openApiEnabled).toBe(false);
   });
 
+  it('keeps the documented rate limits in production', () => {
+    expect(parseEnv(validEnv({ NODE_ENV: 'production' })).rateLimit).toEqual({
+      limit: 100,
+      ttlSeconds: 60,
+      authLimit: 5,
+    });
+  });
+
   it('reads overrides and treats empty values as unset', () => {
     const config = parseEnv(
       validEnv({

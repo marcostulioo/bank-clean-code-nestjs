@@ -1,5 +1,5 @@
-// Business models arrive with the modules that own them. Until then the schema holds only the
-// generator and the datasource; the connection URL lives in prisma.config.ts.
+// Each model belongs to one module, and only that module's infra layer queries it. The connection
+// URL lives in prisma.config.ts.
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -7,4 +7,33 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// auth
+model User {
+  id            String         @id @db.Uuid
+  email         String         @unique
+  passwordHash  String         @map("password_hash")
+  createdAt     DateTime       @map("created_at") @db.Timestamptz(3)
+  refreshTokens RefreshToken[]
+
+  @@map("users")
+}
+
+// auth
+model RefreshToken {
+  id        String    @id @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// Shared by every token issued from one login; the unit of revocation.
+  familyId  String    @map("family_id") @db.Uuid
+  /// SHA-256 of the token, in hex. The token itself is never stored.
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("refresh_tokens")
 }
