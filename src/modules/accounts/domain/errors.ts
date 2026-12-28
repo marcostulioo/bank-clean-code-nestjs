@@ -1,0 +1,47 @@
+import { DomainError, type ErrorKind } from '../../../shared/domain/domain-error.js';
+
+/** One error for an unknown id and for someone else's account, so ids are not confirmed. */
+export class AccountNotFoundError extends DomainError {
+  readonly code = 'ACCOUNT_NOT_FOUND';
+  readonly kind: ErrorKind = 'not_found';
+
+  constructor() {
+    super('Account not found');
+  }
+}
+
+export class InsufficientFundsError extends DomainError {
+  readonly code = 'INSUFFICIENT_FUNDS';
+  readonly kind: ErrorKind = 'rule_violation';
+
+  constructor() {
+    super('The balance is too low for this operation');
+  }
+}
+
+export class BalanceLimitExceededError extends DomainError {
+  readonly code = 'BALANCE_LIMIT_EXCEEDED';
+  readonly kind: ErrorKind = 'rule_violation';
+
+  constructor() {
+    super('The balance would pass the largest amount an account can hold');
+  }
+}
+
+export class AccountClosedError extends DomainError {
+  readonly code = 'ACCOUNT_CLOSED';
+  readonly kind: ErrorKind = 'rule_violation';
+
+  constructor() {
+    super('The account is closed');
+  }
+}
+
+export class AccountNotEmptyError extends DomainError {
+  readonly code = 'ACCOUNT_NOT_EMPTY';
+  readonly kind: ErrorKind = 'rule_violation';
+
+  constructor() {
+    super('An account can only be closed with a zero balance');
+  }
+}

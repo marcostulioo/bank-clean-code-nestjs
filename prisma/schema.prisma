@@ -17,6 +17,7 @@ model User {
   passwordHash  String         @map("password_hash")
   createdAt     DateTime       @map("created_at") @db.Timestamptz(3)
   refreshTokens RefreshToken[]
+  accounts      Account[]
 
   @@map("users")
 }
@@ -37,4 +38,28 @@ model RefreshToken {
   @@index([familyId])
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+enum AccountStatus {
+  open
+  closed
+
+  @@map("account_status")
+}
+
+// accounts
+model Account {
+  id           String        @id @db.Uuid
+  /// RESTRICT: an account is closed, never deleted, so a user who owns one cannot be deleted either.
+  ownerId      String        @map("owner_id") @db.Uuid
+  status       AccountStatus
+  /// Whole cents. The CHECKs `accounts_balance_in_range` and `accounts_status_consistent` in the
+  /// migration keep it between 0 and the largest JSON-safe integer, and at 0 once closed.
+  balanceCents BigInt        @map("balance_cents")
+  createdAt    DateTime      @map("created_at") @db.Timestamptz(3)
+  closedAt     DateTime?     @map("closed_at") @db.Timestamptz(3)
+  owner        User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@index([ownerId])
+  @@map("accounts")
 }

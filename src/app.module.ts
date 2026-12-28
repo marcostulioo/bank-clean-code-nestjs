@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
+import { AccountsModule } from './modules/accounts/index.js';
 import { AuthModule } from './modules/auth/index.js';
 import type { AppConfig } from './shared/config/app-config.js';
 import { ConfigModule } from './shared/config/config.module.js';
@@ -22,6 +23,7 @@ export class AppModule {
         // count against the rate limit too.
         RateLimitModule,
         AuthModule,
+        AccountsModule,
         HealthModule,
       ],
     };
