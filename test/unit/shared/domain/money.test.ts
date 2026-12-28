@@ -11,7 +11,12 @@ describe('Money', () => {
     });
 
     it.each([-1n, MAX + 1n, -MAX])('refuses %s', (cents) => {
-      expect(() => Money.ofCents(cents)).toThrow(expect.objectContaining(INVALID));
+      expect(() => Money.ofCents(cents)).toThrow(
+        expect.objectContaining({
+          ...INVALID,
+          message: 'Money must be between 0 and 9007199254740991 cents',
+        }),
+      );
     });
   });
 
@@ -21,7 +26,12 @@ describe('Money', () => {
     });
 
     it.each([0n, -1n, 1_000_000_001n, MAX])('refuses %s', (cents) => {
-      expect(() => Money.operationAmount(cents)).toThrow(expect.objectContaining(INVALID));
+      expect(() => Money.operationAmount(cents)).toThrow(
+        expect.objectContaining({
+          ...INVALID,
+          message: 'An amount must be between 1 and 1000000000 cents',
+        }),
+      );
     });
   });
 

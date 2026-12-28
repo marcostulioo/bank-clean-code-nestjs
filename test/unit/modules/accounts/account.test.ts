@@ -138,15 +138,25 @@ describe('Account', () => {
     // A plain Error, not a DomainError: a stored row that breaks a rule is our bug (a 500), not
     // something the client did.
     it.each([
-      ['a negative balance', { balanceCents: -1n }],
-      ['a balance above the maximum', { balanceCents: MAX + 1n }],
-      ['an unknown status', { status: 'frozen' as 'open' }],
-      ['an open account with a closing time', { closedAt: LATER }],
-      ['a closed account without a closing time', { status: 'closed', balanceCents: 0n }],
-      ['a closed account with money', { status: 'closed', closedAt: LATER }],
-    ] as const)('refuses %s', (_name, change) => {
+      ['a negative balance', { balanceCents: -1n }, 'balance out of range'],
+      ['a balance above the maximum', { balanceCents: MAX + 1n }, 'balance out of range'],
+      ['an unknown status', { status: 'frozen' as 'open' }, 'unknown status'],
+      ['an open account with a closing time', { closedAt: LATER }, 'open with a closing time'],
+      [
+        'a closed account without a closing time',
+        { status: 'closed', balanceCents: 0n },
+        'closed without a closing time or with money',
+      ],
+      [
+        'a closed account with money',
+        { status: 'closed', closedAt: LATER },
+        'closed without a closing time or with money',
+      ],
+    ] as const)('refuses %s', (_name, change, reason) => {
       const broken = { ...valid, ...change };
-      expect(() => Account.restore(broken)).toThrow(Error);
+      expect(() => Account.restore(broken)).toThrow(
+        new Error(`Account ${ID} is corrupt: ${reason}`),
+      );
       expect(() => Account.restore(broken)).not.toThrow(
         expect.objectContaining({ code: expect.any(String) as string }),
       );

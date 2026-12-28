@@ -30,6 +30,17 @@ describe('Email', () => {
     );
   });
 
+  it.each([
+    ['text after the address', 'ana@example.com trailing'],
+    ['a NUL character after the address', 'ana@example.com\0'],
+  ])('refuses %s', (_name, raw) => {
+    expect(Email.isValid(raw)).toBe(false);
+  });
+
+  it('accepts a domain with several labels', () => {
+    expect(Email.parse('ana@mail.example.co.uk').value).toBe('ana@mail.example.co.uk');
+  });
+
   it('accepts 254 characters', () => {
     expect(Email.isValid(`${'a'.repeat(242)}@example.com`)).toBe(true);
   });
@@ -40,7 +51,13 @@ describe('password policy', () => {
     const password = 'x'.repeat(length);
     expect(() => {
       assertPasswordAllowed(password);
-    }).toThrow(expect.objectContaining({ code: 'PASSWORD_NOT_ALLOWED', kind: 'validation' }));
+    }).toThrow(
+      expect.objectContaining({
+        code: 'PASSWORD_NOT_ALLOWED',
+        kind: 'validation',
+        message: 'The password must have 12 to 128 characters',
+      }),
+    );
     expect(() => {
       assertPasswordAllowed(password);
     }).not.toThrow(password);
