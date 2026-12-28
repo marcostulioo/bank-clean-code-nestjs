@@ -1,0 +1,162 @@
+# Boilerplate v2 — design
+
+## Intent
+
+A NestJS starter that coding agents can extend safely. Generating files is cheap now; what is
+scarce is consistency and correctness. So the product is the rails: rules an agent can read, and
+checks that fail when a rule is broken. A small bank is the reference example because moving money
+forces the hard parts (transactions, concurrency, idempotency, ownership) into the open.
+
+Success: a new use case or module can be added by following one recipe, and `npm run verify` tells
+the author, human or agent, whether it is right.
+
+## What v1 taught us
+
+v1 (tag `v1`) had 73 passing tests and 100% coverage while a negative transfer stole money, ten
+concurrent withdrawals of the full balance all succeeded, a mid-transfer failure lost money, and
+removing the balance check failed no test. Every one of those is a regression test in v2.
+
+## Goals
+
+- Clean Architecture organised by feature, with boundaries enforced by tooling.
+- Complete base for an app: auth, ownership, rate limiting, security headers, validation, config,
+  logs, health, graceful shutdown, OpenAPI, Docker, CI.
+- One command that verifies everything.
+
+## Non-goals (first version)
+
+Social login, MFA, email, password reset, queues, UI, Redis, multi-currency, admin roles.
+
+## Anti-goals
+
+- A template so full that the first job is deleting things.
+- Rules that exist only in prose.
+- Interfaces with one implementation and no real boundary behind them.
+
+## Approaches considered
+
+| Approach | Trade-off |
+|---|---|
+| **A. By feature, layers inside (chosen)** | An agent works in one folder and the example can be deleted by module. Needs lint rules to stop modules reaching into each other. |
+| B. By layer (v1's shape) | Well known, but one feature is scattered over four trees. |
+| C. Plain Nest (controller, service, ORM) | Fewest files, but business rules end up tied to the framework. |
+
+## Stack
+
+Newest stable versions that work together, checked in a throwaway spike on 2026-12-28.
+
+| Choice | Why |
+|---|---|
+| Node 26 LTS in Docker and CI, `engines >=24.11` | current LTS; 24 still supported |
+| NestJS 12.7 with `@nestjs/platform-node` | runs on `node:http`, no Express or Fastify; becomes the default in Nest 13 |
+| TypeScript 6.0 (not 7) | `typescript-eslint` 8.77 requires `<6.1.0` |
+| Prisma 7.10 with `@prisma/adapter-pg` (not 8) | 8 is a rewrite whose first stable is days old; 7 is supported |
+| PostgreSQL 18 | row locks and constraints are the core of the example |
+| Zod 4 | one schema validates the request and feeds OpenAPI |
+| Vitest 5, Testcontainers, Stryker | real database in tests; mutation testing instead of trusting coverage |
+| ESM, `strict` TypeScript | default for new Nest projects |
+
+## Structure
+
+```
+src/
+  main.ts  app.module.ts  app.setup.ts
+  shared/{domain,application,config,database,http,logging,health}
+  modules/
+    auth/          domain application infra http  auth.module.ts  index.ts
+    accounts/      domain application infra http  accounts.module.ts  index.ts
+    transactions/  domain application infra http  transactions.module.ts  index.ts
+test/{unit,e2e,arch,support}
+```
+
+### Boundary rules (enforced, build fails)
+
+1. `domain` imports only its own `domain` and `shared/domain`. No npm packages.
+2. `application` imports only `domain`, `application` and their `shared` counterparts. No Nest, Prisma or Zod.
+3. `http` never imports `infra`, and `infra` never imports `http`.
+4. A module imports another module only through its `index.ts`.
+5. No cycles.
+6. `process.env` is read only in `src/shared/config`.
+
+Ports are abstract classes, so the type is also the DI token. They exist only at a real boundary
+(database, hashing, tokens, clock). Use cases have no interface of their own. Use cases are plain
+classes wired in the module file through one typed helper.
+
+## Behaviour
+
+### Errors
+
+Domain errors carry a stable `code` and a `kind`; only the HTTP filter knows status codes.
+Responses are RFC 9457 `application/problem+json`:
+`{ type, title, status, code, detail, requestId, errors? }`. Unknown errors return 500 with a
+generic detail, and the cause goes only to the log.
+
+| kind | status |
+|---|---|
+| validation | 400 |
+| unauthenticated | 401 |
+| forbidden | 403 |
+| not_found | 404 |
+| conflict | 409 |
+| rule_violation | 422 |
+
+### Auth
+
+- `POST /v1/auth/register`, `/login`, `/refresh`, `/logout`, `GET /v1/auth/me`.
+- Every route is private unless marked `@Public()`.
+- Argon2id (`m=19456, t=2, p=1`). Password 12 to 128 characters. Email trimmed and lowercased.
+- Access token: JWT HS256, 15 minutes, `iss` and `aud` checked, algorithm pinned.
+- Refresh token: 32 random bytes, only its SHA-256 is stored, 7 days, rotated on each use. Reusing
+  a spent token revokes the whole family, and that revocation must be committed even though the
+  request fails.
+- Login answers the same way, with the same work done, for unknown email and wrong password.
+- Accepted trade-offs: register reveals that an email exists (409), and an access token stays valid
+  until it expires after logout.
+
+### Accounts
+
+- `POST /v1/accounts`, `GET /v1/accounts`, `GET /v1/accounts/:id`, `POST /v1/accounts/:id/close`.
+- An account belongs to one user. Someone else's account answers 404, not 403, so ids are not confirmed.
+- Accounts are closed, never deleted, and only with a zero balance. History is kept.
+
+### Transactions
+
+- `POST /v1/accounts/:id/deposits`, `/withdrawals`, `/transfers`, `GET /v1/accounts/:id/statement`.
+- Money is an integer number of cents: `bigint` in the domain, `BIGINT` in the database, a JSON
+  integer named `amountInCents` at the edge. One operation: 1 to 1,000,000,000 cents. A balance is
+  between 0 and 9,007,199,254,740,991, enforced by the entity and by a CHECK constraint.
+- Each operation runs in one database transaction: lock the accounts with `SELECT ... FOR UPDATE`
+  in ascending id order, apply the rule in the `Account` entity, save, write the ledger.
+- The ledger is append-only: one entry per side with the balance after it. For every account, the
+  sum of entries equals the balance.
+- Statement: newest first, cursor pagination, `limit` 1 to 100, default 20.
+
+### Idempotency
+
+The three money routes require `Idempotency-Key` (8 to 64 of `A-Z a-z 0-9 _ -`). The key is stored
+per user in the same database transaction as the money movement. Same key and same request returns
+the original response with `Idempotency-Replayed: true`. Same key with a different request returns
+422. A request that failed stores nothing, so it can be retried.
+
+### Platform
+
+- Config is parsed once with Zod and the process refuses to start when it is invalid. `JWT_SECRET`
+  needs 32 characters and known placeholders are refused in every environment.
+- Rate limit per IP: 100 per minute globally, 5 per minute on login and register. In-memory, so
+  more than one instance needs shared storage; this is documented.
+- Helmet, CORS closed unless origins are listed, 100 kB body limit, unknown body fields refused.
+- JSON logs with a request id (also returned as `X-Request-Id`), no passwords, tokens or
+  `Authorization`.
+- `GET /health/live` and `GET /health/ready` (checks the database), outside versioning and rate limit.
+- Graceful shutdown. OpenAPI at `/docs`, off in production by default.
+
+## Verification
+
+`npm run verify` runs format, lint, types, architecture, unit, e2e and build. CI runs the same
+command plus blocking security scans and a container smoke test. Mutation testing covers `domain`
+and `application` with a minimum score of 80.
+
+## Agent support
+
+`AGENTS.md` (short: commands, map, rules that code cannot show), `CLAUDE.md` pointing to it, and
+recipes in `.claude/skills/` for a new use case, a new module and removing the bank example.
