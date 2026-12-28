@@ -7,11 +7,12 @@ import { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
 import {
   DATABASE_LIMITS,
   DEFAULT_DATABASE_LIMITS,
+  PrismaService,
 } from '../../src/shared/database/prisma.service.js';
 import { type SignedUpUser, signUp } from '../support/auth.js';
 import { Bank, NO_RATE_LIMIT } from '../support/bank.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
-import { gate, holdAccount, untilWaiting } from '../support/locks.js';
+import { gate, holdAccount, occupyPool, untilWaiting } from '../support/locks.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 import { type TcpProxy, startTcpProxy } from '../support/tcp-proxy.js';
 
@@ -550,19 +551,10 @@ describe('a request that waited too long', () => {
   it('for a connection of the pool gets 503 as well', async () => {
     const account = await bank.open(ana);
     const key = randomUUID();
-    const holding = gate();
-    const started = Array.from({ length: 10 }, gate);
-    const units = started.map((unit) =>
-      testApp.app.get(UnitOfWork).run(async () => {
-        unit.open();
-        await holding.closed;
-      }),
-    );
-    await Promise.all(started.map(({ closed }) => closed));
+    const pool = await occupyPool(testApp.app.get(UnitOfWork), testApp.app.get(PrismaService));
 
     const refused = await bank.deposit(ana, account, 100, key);
-    holding.open();
-    await Promise.all(units);
+    await pool.release();
 
     expectBusy(refused);
     expect(logged(refused)).toContain('P2028');

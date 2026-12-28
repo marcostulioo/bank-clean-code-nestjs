@@ -1,4 +1,6 @@
 import pg from 'pg';
+import type { UnitOfWork } from '../../src/shared/application/unit-of-work.js';
+import type { PrismaService } from '../../src/shared/database/prisma.service.js';
 import type { TestDatabase } from './postgres.js';
 
 export interface Gate {
@@ -46,3 +48,42 @@ export async function holdLock(db: TestDatabase, statement: string): Promise<() 
 /** Locks one account row, as a movement on it does. */
 export const holdAccount = (db: TestDatabase, id: string): Promise<() => Promise<void>> =>
   holdLock(db, `SELECT 1 FROM accounts WHERE id = '${id}' FOR UPDATE`);
+
+/**
+ * Holds every connection of the pool in a unit of work that waits, until `release`.
+ * The connections are opened first, outside any unit, because a unit only waits a short time for
+ * one and a slow machine would otherwise refuse it before it held anything. A unit refused anyway
+ * fails this call at once instead of leaving it waiting on a gate that never opens.
+ */
+export async function occupyPool(
+  uow: UnitOfWork,
+  prisma: PrismaService,
+  size = 10,
+): Promise<{ release: () => Promise<void> }> {
+  await Promise.all(
+    Array.from(
+      { length: size },
+      () => prisma.client.$queryRaw`SELECT pg_sleep(0.2)::text AS slept`,
+    ),
+  );
+  const holding = gate();
+  const started = Array.from({ length: size }, gate);
+  const units = started.map((unit) =>
+    uow.run(async () => {
+      unit.open();
+      await holding.closed;
+    }),
+  );
+  const release = async (): Promise<void> => {
+    holding.open();
+    await Promise.all(units);
+  };
+  await Promise.race([Promise.all(started.map(({ closed }) => closed)), Promise.all(units)]).catch(
+    async (error: unknown) => {
+      holding.open();
+      await Promise.allSettled(units);
+      throw error;
+    },
+  );
+  return { release };
+}
