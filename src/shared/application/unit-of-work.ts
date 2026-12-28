@@ -7,8 +7,9 @@
  *   rollback-only and the outer `run` rejects with that error, even if the outer code caught it.
  *   The same holds for a database error caught inside `work`: Postgres refuses every later
  *   statement in that transaction, so the unit fails instead of "committing" a silent rollback.
- * - Everything the work starts must be awaited before it returns. A nested `run` started after
- *   the unit settled is rejected, and so is any query still running on its transaction.
+ * - Everything the work starts must be awaited before it returns. The outer `run` rejects while a
+ *   nested `run` is still open, a nested `run` started after the unit settled is rejected, and so
+ *   is any query still running on its transaction.
  */
 export abstract class UnitOfWork {
   abstract run<T>(work: () => Promise<T>): Promise<T>;

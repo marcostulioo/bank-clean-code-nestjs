@@ -1,4 +1,4 @@
-import { type Server, type Socket, connect, createServer } from 'node:net';
+import { type Server, type Socket, createServer } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -7,6 +7,7 @@ import {
 } from '../../src/shared/database/prisma.service.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
+import { type TcpProxy, startTcpProxy } from '../support/tcp-proxy.js';
 
 const PROBLEM_JSON = /^application\/problem\+json/;
 
@@ -147,41 +148,14 @@ describe('health when the database refuses connections', () => {
 
 describe('health when established connections go silent', () => {
   let db: TestDatabase;
-  let proxy: Server;
+  let proxy: TcpProxy;
   let testApp: TestApp;
-  const live = new Set<Socket>();
-  const muted = new WeakSet<Socket>();
 
   beforeAll(async () => {
     db = await createTestDatabase();
-    const target = new URL(db.url);
-    // Forwards bytes, except on sockets added to `muted`, which then stay dead for good, like
-    // connections lost behind a NAT or a failover. New connections keep working.
-    proxy = createServer((client) => {
-      live.add(client);
-      client.on('close', () => live.delete(client));
-      client.on('error', () => undefined);
-      const upstream = connect(Number(target.port), target.hostname);
-      upstream.on('error', () => undefined);
-      client.on('data', (chunk) => {
-        if (!muted.has(client)) upstream.write(chunk);
-      });
-      upstream.on('data', (chunk) => {
-        if (!muted.has(client)) client.write(chunk);
-      });
-      client.on('close', () => upstream.destroy());
-      upstream.on('close', () => {
-        if (!muted.has(client)) client.destroy();
-      });
-    });
-    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
-    const address = proxy.address();
-    if (address === null || typeof address === 'string') throw new Error('no port');
-    const url = new URL(db.url);
-    url.hostname = '127.0.0.1';
-    url.port = String(address.port);
+    proxy = await startTcpProxy(db.url);
     testApp = await createTestApp(
-      { databaseUrl: url.href },
+      { databaseUrl: proxy.url },
       {
         overrides: [
           {
@@ -195,12 +169,7 @@ describe('health when established connections go silent', () => {
 
   afterAll(async () => {
     await testApp.close();
-    for (const socket of live) socket.destroy();
-    await new Promise<void>((resolve) => {
-      proxy.close(() => {
-        resolve();
-      });
-    });
+    await proxy.close();
     await db.drop();
   });
 
@@ -210,7 +179,7 @@ describe('health when established connections go silent', () => {
   it('answers 503 while the network is silent and 200 again once it is back', async () => {
     // Fill the pool, as real traffic would, so every connection is an old one.
     expect(await Promise.all(Array.from({ length: 12 }, ready))).toEqual(Array(12).fill(200));
-    for (const socket of live) muted.add(socket);
+    proxy.muteOpenConnections();
 
     // Polls that land on a dead connection fail within the bound; they must not hold a slot forever.
     for (let round = 0; round < 3; round += 1) {

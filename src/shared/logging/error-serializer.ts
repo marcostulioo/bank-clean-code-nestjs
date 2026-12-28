@@ -5,16 +5,28 @@ import type { LogFn, Logger } from 'pino';
 
 const MAX_CAUSE_DEPTH = 3;
 
-// scheme://user:password@host. The user may hold an unencoded "@" and the password anything up to
-// the last "@" of the token (":", "/", "#", "?", "@"). Over-masking beats leaking.
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^\s:/]*):\S*@/gi;
-// password=..., ?sslpassword=..., &access_token=...: a query string or a key/value connection
-// string. The value is quoted or runs to the next separator.
+// Every quantifier below is bounded: this runs on each logged string, and an unbounded one
+// backtracks quadratically on a long input with no match.
+//
+// scheme://userinfo@host, where userinfo runs to the last "@" of the token. A password may hold
+// ":", "/", "#", "?" and "@", and a username "@" or "/", so the userinfo is split at its first ":".
+// For http(s) a "/", "?" or "#" in it means the "@" belongs to the path, not to credentials.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)(\S{0,1024})@/gi;
+// password=..., "password": "...", ?sslpassword=..., &access_token=...: a query string, a key/value
+// connection string or JSON. The value is quoted (an unclosed quote runs to the end) or runs to
+// the next space or "&". Over-masking beats leaking.
 const SECRET_PAIR =
-  /\b([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key))=('[^']*'|"[^"]*"|[^&\s'"]+)/gi;
+  /\b([\w.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key)(?:["']\s*:|\s*=)\s*)("[^"]*"?|'[^']*'?|[^\s&]+)/gi;
+
+function maskUserinfo(match: string, scheme: string, userinfo: string): string {
+  const separator = userinfo.indexOf(':');
+  if (separator < 0) return match;
+  if (/^https?:\/\/$/i.test(scheme) && /[/?#]/.test(userinfo)) return match;
+  return `${scheme}${userinfo.slice(0, separator)}:***@`;
+}
 
 export function maskCredentials(text: string): string {
-  return text.replaceAll(URL_CREDENTIALS, '$1:***@').replaceAll(SECRET_PAIR, '$1=***');
+  return text.replaceAll(URL_USERINFO, maskUserinfo).replaceAll(SECRET_PAIR, '$1***');
 }
 
 interface ErrorLike {
@@ -23,12 +35,8 @@ interface ErrorLike {
   stack?: unknown;
   code?: unknown;
   cause?: unknown;
-  raw?: unknown;
 }
 
-// pino hands a custom `err` serializer the output of its own standard one: a plain object that
-// folds the causes into `message` and `stack` and drops the `code` of every cause. That object
-// keeps the original error in `raw`, which is what is serialized here.
 function isErrorLike(value: unknown): value is ErrorLike {
   return (
     value instanceof Error ||
@@ -49,7 +57,6 @@ function serializeAt(value: unknown, depth: number): Record<string, unknown> {
       ? { type: 'string', message: maskCredentials(value) }
       : { type: typeof value };
   }
-  if (value.raw instanceof Error) return serializeAt(value.raw, depth);
   const { code, cause, stack } = value;
   return {
     type: typeOf(value),
@@ -64,7 +71,17 @@ function serializeAt(value: unknown, depth: number): Record<string, unknown> {
 
 /** Keeps `type`, `message`, `stack`, `code` and the same fields of `cause`, to a small depth. */
 export function serializeError(value: unknown): Record<string, unknown> {
-  return serializeAt(value, 0);
+  return serializeAt(originalError(value), 0);
+}
+
+// pino hands a custom `err` serializer the output of its own standard one: a plain object that
+// folds the causes into `message` and `stack` and drops the `code` of every cause, but keeps the
+// original error in `raw`. Unwrapped once, and only from such a plain object: an application
+// error may have a `raw` property of its own, and a circular `raw` must not recurse.
+function originalError(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || value instanceof Error) return value;
+  const { raw } = value as { raw?: unknown };
+  return raw instanceof Error ? raw : value;
 }
 
 /**

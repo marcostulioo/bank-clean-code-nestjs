@@ -144,6 +144,44 @@ describe('maskCredentials', () => {
     expect(maskCredentials(`failed: ${text} (retrying)`)).not.toContain('LEAK');
   });
 
+  it.each([
+    [
+      'an unencoded quote inside a query password',
+      "postgresql://db/x?user=app&password=LE'AK&sslmode=require",
+    ],
+    ['an unclosed quote', "host=db password='LEAK LEAK"],
+    ['spaces around the equals sign', 'host=db password = LEAK port=5432'],
+    ['JSON', '{"user":"app","password":"LEAK","port":5432}'],
+    ['JSON with a quote and a space inside', '{"password": "LE AK"}'],
+    ['an unencoded slash in the username', 'postgresql://us/er:LEAK@db/x'],
+  ])('masks %s', (_name, text) => {
+    expect(maskCredentials(`failed: ${text} (retrying)`)).not.toContain('LEAK');
+  });
+
+  it.each([
+    'GET https://api.example.com/v1/items?page=2&email=ana@example.com failed',
+    'see http://localhost:3000/health and mail ana@corp.example.com',
+    'at /app/node_modules/@nestjs/core/router.js:12:3',
+    'user ana@example.com tried to log in',
+    'Unexpected token } in JSON at position 4',
+    'https://example.com:8443/a/b@c',
+  ])('keeps ordinary text intact: %s', (text) => {
+    expect(maskCredentials(text)).toBe(text);
+  });
+
+  it('runs in linear time on long input', () => {
+    const inputs = [
+      'a'.repeat(1_000_000),
+      'a.'.repeat(500_000),
+      'x://:'.repeat(200_000),
+      `password${' '.repeat(1_000_000)}`,
+      `postgresql://${'a:'.repeat(500_000)}`,
+    ];
+    const started = performance.now();
+    for (const input of inputs) maskCredentials(input);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('keeps the rest of the text readable', () => {
     expect(maskCredentials('x postgresql://app:LEAK@db:5432/bank?sslmode=require y')).toBe(
       'x postgresql://app:***@db:5432/bank?sslmode=require y',
@@ -155,6 +193,19 @@ describe('maskCredentials', () => {
 });
 
 describe('error serializer behind pino', () => {
+  it('does not replace an application error that has a raw property of its own', () => {
+    const error = Object.assign(new Error('app error'), { raw: new Error('payload') });
+    expect(serializeError(error)).toMatchObject({ message: 'app error' });
+  });
+
+  it('survives a raw that points back at itself', () => {
+    const flattened = pino.stdSerializers.err(new Error('loop'));
+    const raw = flattened.raw as Error & { raw?: unknown };
+    raw.raw = raw;
+    expect(() => JSON.stringify(serializeError(flattened))).not.toThrow();
+    expect(serializeError(flattened)).toMatchObject({ message: 'loop' });
+  });
+
   it('keeps the cause and its code that pino flattens before calling the serializer', () => {
     const serialize = pino.stdSerializers.wrapErrorSerializer(serializeError);
     const root = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {

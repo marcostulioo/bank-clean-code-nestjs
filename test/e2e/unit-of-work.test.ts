@@ -7,6 +7,7 @@ import {
 } from '../../src/shared/database/prisma.service.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
+import { startTcpProxy } from '../support/tcp-proxy.js';
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -176,6 +177,33 @@ describe('unit of work', () => {
 
       await expect(late).rejects.toThrow(/already (finished|settled)/);
       expect(await labels()).toEqual(['a']);
+    });
+
+    it('rejects the outer run when a nested run is still open as the work returns', async () => {
+      await clear();
+      let inner: Promise<unknown> = Promise.resolve();
+
+      await expect(
+        uow.run(async () => {
+          await insert('outer');
+          let started: () => void = () => undefined;
+          const insertedInner = new Promise<void>((resolve) => {
+            started = resolve;
+          });
+          // Not awaited: it would fail after the outer unit committed, leaving its rows behind.
+          inner = uow.run(async () => {
+            await insert('inner-partial');
+            started();
+            await pause(100);
+            throw new Error('inner failed late');
+          });
+          inner.catch(() => undefined);
+          await insertedInner;
+        }),
+      ).rejects.toThrow(/still running/);
+
+      await expect(inner).rejects.toThrow('inner failed late');
+      expect(await labels()).toEqual([]);
     });
 
     it('rejects a write that is still running after the run settled', async () => {
@@ -395,4 +423,73 @@ describe('unit of work limits', () => {
 
     expect(await labels()).toEqual([]);
   });
+});
+
+describe('unit of work on a connection that stalls in the middle of a transaction', () => {
+  let db: TestDatabase;
+  let proxy: Awaited<ReturnType<typeof startTcpProxy>>;
+  let testApp: TestApp;
+  let uow: UnitOfWork;
+  let prisma: PrismaService;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    await db.query('CREATE TABLE note (id serial PRIMARY KEY, label text NOT NULL)');
+    proxy = await startTcpProxy(db.url);
+    testApp = await createTestApp(
+      { databaseUrl: proxy.url },
+      {
+        overrides: [
+          {
+            token: DATABASE_LIMITS,
+            value: {
+              ...DEFAULT_DATABASE_LIMITS,
+              transactionTimeoutMs: 5_000,
+              statementTimeoutMs: 400,
+              queryTimeoutMs: 600,
+            },
+          },
+        ],
+      },
+    );
+    uow = testApp.app.get(UnitOfWork);
+    prisma = testApp.app.get(PrismaService);
+  });
+
+  afterAll(async () => {
+    proxy.release();
+    await testApp.close();
+    await proxy.close();
+    await db.drop();
+  });
+
+  it('never lets a later unit commit the rows of a unit that was reported as failed', async () => {
+    const insert = (label: string): Promise<number> =>
+      prisma.client.$executeRaw`INSERT INTO note (label) VALUES (${label})`;
+    const labels = async (): Promise<string[]> =>
+      (await db.query('SELECT label FROM note ORDER BY id')).map((row) => row['label'] as string);
+    await insert('warm');
+
+    // The network stalls (bytes delayed, not lost): the statement times out, and so does the
+    // ROLLBACK that follows. The connection then still has the transaction open.
+    const failed = uow.run(async () => {
+      await insert('dead-money');
+      proxy.hold();
+      await insert('dead-money-2');
+    });
+    await expect(failed).rejects.toThrow();
+    await pause(1_500);
+    proxy.release();
+    await pause(300);
+
+    const stuck = await db.query(
+      "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'",
+    );
+    expect(stuck).toEqual([]);
+
+    await uow.run(() => insert('next'));
+
+    // Visible at once from another connection, and the failed unit left nothing behind.
+    expect(await labels()).toEqual(['warm', 'next']);
+  }, 30_000);
 });

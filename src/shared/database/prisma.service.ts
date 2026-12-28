@@ -40,6 +40,8 @@ interface Unit {
   /** The first error thrown by a joined `run`: the unit may no longer commit. */
   failure?: { readonly error: unknown };
   settled: boolean;
+  /** Joined runs that have not returned yet. */
+  open: number;
 }
 
 /**
@@ -70,6 +72,15 @@ export class PrismaService implements OnApplicationShutdown {
     // An idle connection that dies emits `error`; with no listener that would crash the process.
     // The pool discards the dead client by itself.
     this.pool.on('error', () => undefined);
+    // When the network stalls, a statement hits `query_timeout`, and so does the ROLLBACK after it.
+    // Prisma's adapter then releases the connection without an error while Postgres still holds the
+    // transaction open, and the next unit on that connection would commit the dead rows. A client
+    // that is not idle at release is therefore closed: `end()` marks it ending synchronously, and
+    // pg-pool checks that right after this event and drops it instead of handing it out again.
+    // Normal use never trips this: COMMIT and ROLLBACK leave the status at 'I'.
+    this.pool.on('release', (_error, client) => {
+      if (client.getTransactionStatus() !== 'I') client.end().catch(() => undefined);
+    });
     this.root = new PrismaClient({ adapter: new PrismaPg(this.pool) });
   }
 
@@ -97,10 +108,13 @@ export class PrismaService implements OnApplicationShutdown {
 
     return this.root.$transaction(
       async (client) => {
-        const unit: Unit = { client, settled: false };
+        const unit: Unit = { client, settled: false, open: 0 };
         try {
           const result = await this.units.run(unit, work);
           if (unit.failure !== undefined) throw unit.failure.error;
+          // A joined run nobody awaited could still write, or fail, after this commit.
+          if (unit.open > 0)
+            throw new Error('A nested run is still running: await it before the work returns');
           // After a database error the transaction is aborted and COMMIT silently rolls back.
           // This statement then fails (25P02), so the unit rejects instead of resolving.
           await client.$queryRaw`SELECT 1`;
@@ -120,11 +134,14 @@ export class PrismaService implements OnApplicationShutdown {
   private async join<T>(unit: Unit, work: () => Promise<T>): Promise<T> {
     if (unit.settled)
       throw new Error('The unit of work already finished: await its work before returning');
+    unit.open += 1;
     try {
       return await work();
     } catch (error) {
       unit.failure ??= { error };
       throw error;
+    } finally {
+      unit.open -= 1;
     }
   }
 
