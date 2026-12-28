@@ -33,6 +33,16 @@ describe('architecture boundaries', () => {
     ['modules-only-through-public-files', 'modules-only-through-public-files'],
     ['shared-domain-is-pure', 'shared-domain-is-pure'],
     ['shared-application-is-framework-free', 'shared-application-is-framework-free'],
+    ['shared-application-not-core', 'shared-application-is-framework-free'],
+    ['application-not-core', 'application-is-framework-free'],
+    ['application-dynamic-import', 'application-is-framework-free'],
+    ['domain-type-import', 'domain-is-pure'],
+    ['domain-core-unprefixed', 'domain-no-npm'],
+    ['unresolved-import', 'not-to-unresolvable'],
+    ['app-only-through-public-files', 'app-only-through-public-files'],
+    ['module-layout-importing', 'module-layout-importing'],
+    ['module-layout-imported', 'module-layout-imported'],
+    ['module-layout-orphan', 'module-layout-orphan'],
     ['shared-not-modules', 'shared-not-modules'],
     ['no-circular', 'no-circular'],
   ])('fixture %s reports only %s', async (fixture, rule) => {
@@ -43,7 +53,7 @@ describe('architecture boundaries', () => {
   it.each([
     'http-uses-index-is-allowed',
     'application-uses-contract-is-allowed',
-    'shared-application-allows-node-core',
+    'app-through-index-is-allowed',
   ])('fixture %s is accepted', async (fixture) => {
     expect(await violationsIn(resolve(fixtures, fixture))).toEqual([]);
   });

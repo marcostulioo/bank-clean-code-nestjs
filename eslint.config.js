@@ -2,11 +2,20 @@ import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
-const envBan = {
-  object: 'process',
-  property: 'env',
-  message: 'Read configuration through src/shared/config, not process.env.',
-};
+const message = 'Read configuration through src/shared/config, not process.env.';
+const envBan = { object: 'process', property: 'env', message };
+// no-restricted-properties only sees a bare `process`; these cover `globalThis.process.env`.
+const globalEnvSelectors = [
+  "MemberExpression[property.name='env'][object.type='MemberExpression'][object.property.name='process']",
+  "MemberExpression[property.value='env'][object.type='MemberExpression'][object.property.value='process']",
+  "MemberExpression[property.name='env'][object.type='MemberExpression'][object.property.value='process']",
+  "VariableDeclarator[init.type='MemberExpression'][init.property.name='process'] > ObjectPattern > Property[key.name='env']",
+].map((selector) => ({ selector, message }));
+const envImports = ['node:process', 'process'].map((name) => ({
+  name,
+  importNames: ['env'],
+  message,
+}));
 
 export default defineConfig(
   {
@@ -27,11 +36,17 @@ export default defineConfig(
       // Nest declares its option bags (NestApplicationContextOptions) as classes; literals are the idiom.
       '@typescript-eslint/no-unsafe-class-instance-assignment': 'off',
       'no-restricted-properties': ['error', envBan],
+      'no-restricted-syntax': ['error', ...globalEnvSelectors],
+      'no-restricted-imports': ['error', { paths: envImports }],
     },
   },
   {
     files: ['src/shared/config/**', 'test/support/**'],
-    rules: { 'no-restricted-properties': 'off' },
+    rules: {
+      'no-restricted-properties': 'off',
+      'no-restricted-syntax': 'off',
+      'no-restricted-imports': 'off',
+    },
   },
   {
     files: ['**/*.{js,cjs}'],

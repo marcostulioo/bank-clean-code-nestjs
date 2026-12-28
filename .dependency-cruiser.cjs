@@ -1,5 +1,13 @@
 // Architecture rules for src/. $1 is the module name captured in `from.path`.
 // test/arch/boundaries.test.ts proves each rule fires on a fixture that breaks it.
+// A module folder holds only these. The module file name repeats the folder name; the named group
+// (not a numbered backreference) survives dependency-cruiser joining pathNot entries into one regex.
+const MODULE_LAYOUT = [
+  '^src/modules/[^/]+/(domain|application|infra|http)/',
+  '^src/modules/[^/]+/(index|contract)\\.ts$',
+  '^src/modules/(?<module>[^/]+)/\\k<module>\\.module\\.ts$',
+];
+
 const NPM = [
   'npm',
   'npm-dev',
@@ -38,7 +46,6 @@ module.exports = {
       severity: 'error',
       from: { path: '^src/modules/([^/]+)/application/' },
       to: {
-        dependencyTypesNot: ['core'],
         pathNot: [
           '^src/modules/$1/(domain|application)/',
           '^src/shared/(domain|application)/',
@@ -63,10 +70,10 @@ module.exports = {
     {
       name: 'shared-application-is-framework-free',
       comment:
-        'shared/application imports only shared/domain and shared/application (Node core is fine).',
+        'shared/application imports only shared/domain and shared/application: no npm, no Node core.',
       severity: 'error',
       from: { path: '^src/shared/application/' },
-      to: { dependencyTypesNot: ['core'], pathNot: '^src/shared/(domain|application)/' },
+      to: { pathNot: '^src/shared/(domain|application)/' },
     },
     {
       name: 'shared-not-modules',
@@ -98,6 +105,43 @@ module.exports = {
         path: '^src/modules/[^/]+/',
         pathNot: ['^src/modules/$1/', '^src/modules/[^/]+/(index|contract)\\.ts$'],
       },
+    },
+    {
+      name: 'app-only-through-public-files',
+      comment:
+        'Files outside src/modules (main, app.module...) reach a module only through index.ts or contract.ts.',
+      severity: 'error',
+      from: { path: '^src/', pathNot: ['^src/modules/', '^src/shared/'] },
+      to: { path: '^src/modules/', pathNot: '^src/modules/[^/]+/(index|contract)\\.ts$' },
+    },
+    {
+      name: 'module-layout-importing',
+      comment:
+        'Every file in a module sits in domain, application, infra or http, or is index, contract or the module file.',
+      severity: 'error',
+      from: { path: '^src/modules/', pathNot: MODULE_LAYOUT },
+      to: {},
+    },
+    {
+      name: 'module-layout-imported',
+      comment: 'Same layout rule, seen from the file that imports a stray file.',
+      severity: 'error',
+      from: {},
+      to: { path: '^src/modules/', pathNot: MODULE_LAYOUT },
+    },
+    {
+      name: 'module-layout-orphan',
+      comment: 'Same layout rule for a stray file that nothing imports and that imports nothing.',
+      severity: 'error',
+      from: { orphan: true, path: '^src/modules/', pathNot: MODULE_LAYOUT },
+      to: {},
+    },
+    {
+      name: 'not-to-unresolvable',
+      comment: 'An import that cannot be resolved would hide a boundary violation.',
+      severity: 'error',
+      from: {},
+      to: { couldNotResolve: true },
     },
     {
       name: 'no-circular',
