@@ -115,7 +115,9 @@ generic detail, and the cause goes only to the log.
   request fails.
 - Login answers the same way, with the same work done, for unknown email and wrong password.
 - Accepted trade-offs: register reveals that an email exists (409), and an access token stays valid
-  until it expires after logout.
+  until it expires after logout. Login attempts are limited per IP only, because a limit per
+  account would let anyone lock a victim out; an application at risk of distributed guessing should
+  add a second factor or a risk-based check.
 
 ### Accounts
 
