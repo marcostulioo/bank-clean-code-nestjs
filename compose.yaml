@@ -1,5 +1,5 @@
-# Local stack: Postgres, a one-off migration, and the API. Needs JWT_SECRET (in .env or the
-# environment); `npm run setup` creates one. Ports are bound to loopback only.
+# Local stack: Postgres, a one-off migration, and the API. Needs JWT_SECRET and POSTGRES_PASSWORD (in
+# .env or the environment); `npm run setup` creates both. Ports are bound to loopback only.
 name: bank
 
 services:
@@ -8,8 +8,10 @@ services:
     environment:
       POSTGRES_USER: bank
       POSTGRES_DB: bank
-      # The database has no published port, so only the other services can reach this password.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bank}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (npm run setup creates one) or in the environment}
+    # Published so the API can run on the host (npm run start:dev) against this database.
+    ports:
+      - '127.0.0.1:${DB_PORT:-5432}:5432'
     # Postgres 18 keeps its data in a versioned folder below this path.
     volumes:
       - db-data:/var/lib/postgresql
@@ -25,7 +27,7 @@ services:
       context: .
       target: migrate
     environment:
-      DATABASE_URL: postgresql://bank:${POSTGRES_PASSWORD:-bank}@db:5432/bank
+      DATABASE_URL: postgresql://bank:${POSTGRES_PASSWORD:?}@db:5432/bank
     depends_on:
       db:
         condition: service_healthy
@@ -42,7 +44,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: '3000'
-      DATABASE_URL: postgresql://bank:${POSTGRES_PASSWORD:-bank}@db:5432/bank
+      DATABASE_URL: postgresql://bank:${POSTGRES_PASSWORD:?}@db:5432/bank
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (npm run setup creates one) or in the environment}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       CORS_ORIGINS: ${CORS_ORIGINS:-}

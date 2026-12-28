@@ -29,16 +29,20 @@ FROM node:26-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
-# The lockfile treats `prisma` as an optional peer of @prisma/client, so --omit=dev alone keeps the
-# CLI and its 250 MB of tooling; --omit=optional drops it. The client is already generated in dist/.
-# Scripts are skipped because none is needed at runtime.
+# The lockfile treats `prisma` (and Nest's testing and CLI packages) as optional peers, so --omit=dev
+# alone keeps them and 260 MB of tooling; --omit=optional drops them. The client is already generated
+# in dist/. Scripts are skipped because none is needed at runtime.
 RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --force \
   && apk upgrade --no-cache \
   && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 COPY --from=build /app/dist ./dist
+# --omit=optional would also drop a runtime dependency that ships its native binary as an optional
+# package. Loading the whole module graph here fails the build in that case, instead of the start.
+RUN test ! -e node_modules/prisma \
+  && node --input-type=module -e "await import('./dist/app.module.js'); await import('./dist/app.setup.js')"
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT ?? 3000}/health/live`, { signal: AbortSignal.timeout(3000) }).then((res) => process.exit(res.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT || 3000}/health/live`, { signal: AbortSignal.timeout(3000) }).then((res) => process.exit(res.ok ? 0 : 1), () => process.exit(1))"]
 # Node itself is PID 1, so Nest receives SIGTERM and shuts down gracefully.
 CMD ["node", "dist/main.js"]

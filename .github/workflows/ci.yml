@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Every commit on master keeps its own run,
+# so each one ends with finished checks.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -51,14 +53,19 @@ jobs:
         run: >-
           docker run --rm --volume "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
           git --redact --no-banner --verbose /repo
+      # Each step below runs even when an earlier one failed, so one report shows every finding; a
+      # failed step still fails the job.
       - name: npm audit
+        if: ${{ !cancelled() }}
         run: npm audit --audit-level=high
       - name: Build the images
+        if: ${{ !cancelled() }}
         run: |
           docker build --target runtime --tag bank-api:ci .
           docker build --target migrate --tag bank-migrate:ci .
       # Only vulnerabilities that have a fix fail the build; the rest wait for an upstream release.
       - name: Trivy scan of the API image
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: bank-api:ci
@@ -66,6 +73,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
       - name: Trivy scan of the migration image
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: bank-migrate:ci
@@ -80,11 +88,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Generate a JWT secret for this run
+      - name: Generate the secrets for this run
         run: |
-          secret="$(openssl rand -base64 48 | tr -d '\n')"
-          echo "::add-mask::$secret"
-          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+          jwt_secret="$(openssl rand -base64 48 | tr -d '\n')"
+          db_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$jwt_secret"
+          echo "::add-mask::$db_password"
+          {
+            echo "JWT_SECRET=$jwt_secret"
+            echo "POSTGRES_PASSWORD=$db_password"
+          } >> "$GITHUB_ENV"
       - name: Start the stack
         run: docker compose up --detach --build --wait
       # The second run proves the script can repeat against the same database.

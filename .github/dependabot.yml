@@ -26,3 +26,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # The Postgres image in compose.yaml; the docker ecosystem only reads the Dockerfile.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly

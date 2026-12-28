@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Walks the main flows of a running API and stops at the first mismatch.
 # Usage: scripts/smoke.sh [base-url]   (default: $BASE_URL, then http://127.0.0.1:3000)
-# Needs only bash and curl. Every run registers a new user, so it can run any number of times
+# Needs bash, curl and Node (it parses the JSON). Every run registers a new user, so it can run any number of times
 # against the same database.
 set -euo pipefail
 
@@ -54,9 +54,35 @@ expect_status() {
   [[ "$STATUS" == "$1" ]] || fail "$2: expected status $1, got $STATUS: $BODY"
 }
 
-# json_field NAME: the first string or number value of that key in BODY.
+# json_field NAME: the top-level string or number value of that key in BODY, or a failure that says
+# what the body was. Call it as a plain assignment (`x="$(json_field a)"`), so a failure stops the run.
 json_field() {
-  sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" <<<"$BODY" | head -n 1
+  printf '%s' "$BODY" | node -e '
+    const [key] = process.argv.slice(1);
+    let value;
+    try {
+      value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[key];
+    } catch {
+      process.exit(2);
+    }
+    if (typeof value !== "string" && typeof value !== "number") process.exit(3);
+    process.stdout.write(String(value));
+  ' "$1" || fail "answer has no usable \"$1\" (status $STATUS): $BODY"
+}
+
+# json_length NAME: how many items the array at that top-level key has.
+json_length() {
+  printf '%s' "$BODY" | node -e '
+    const [key] = process.argv.slice(1);
+    let value;
+    try {
+      value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[key];
+    } catch {
+      process.exit(2);
+    }
+    if (!Array.isArray(value)) process.exit(3);
+    process.stdout.write(String(value.length));
+  ' "$1" || fail "answer has no array \"$1\" (status $STATUS): $BODY"
 }
 
 expect_field() {
@@ -74,10 +100,22 @@ new_key() {
   od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-balance_of() {
+# expect_balance ACCOUNT_ID CENTS MESSAGE
+expect_balance() {
+  local actual
   request GET "/v1/accounts/$1" "$TOKEN"
   expect_status 200 "read account $1"
-  json_field balanceInCents
+  actual="$(json_field balanceInCents)"
+  [[ "$actual" == "$2" ]] || fail "$3: account $1 has $actual, expected $2"
+}
+
+# expect_entries ACCOUNT_ID COUNT
+expect_entries() {
+  local actual
+  request GET "/v1/accounts/$1/statement" "$TOKEN"
+  expect_status 200 "statement of $1"
+  actual="$(json_length items)"
+  [[ "$actual" == "$2" ]] || fail "statement of $1: expected $2 entries, got $actual: $BODY"
 }
 
 request GET /health/ready
@@ -116,7 +154,7 @@ step 'deposit'
 request POST "/v1/accounts/$FROM/deposits" "$TOKEN" '{"amountInCents":10000}' "$DEPOSIT_KEY"
 expect_status 201 'repeated deposit'
 expect_header 'repeated deposit' Idempotency-Replayed true
-[[ "$(balance_of "$FROM")" == 10000 ]] || fail 'a repeated deposit key moved money twice'
+expect_balance "$FROM" 10000 'a repeated deposit key moved money twice'
 step 'repeated deposit key answers from the first request'
 
 request POST "/v1/accounts/$FROM/deposits" "$TOKEN" '{"amountInCents":100}'
@@ -131,16 +169,12 @@ expect_field transfer balanceAfterInCents 7500
 request POST "/v1/accounts/$FROM/transfers" "$TOKEN" "$TRANSFER" "$TRANSFER_KEY"
 expect_status 201 'repeated transfer'
 expect_header 'repeated transfer' Idempotency-Replayed true
-[[ "$(balance_of "$FROM")" == 7500 ]] || fail 'a repeated transfer key took money twice from the source'
-[[ "$(balance_of "$TO")" == 2500 ]] || fail 'a repeated transfer key credited the destination twice'
+expect_balance "$FROM" 7500 'a repeated transfer key took money twice from the source'
+expect_balance "$TO" 2500 'a repeated transfer key credited the destination twice'
 step 'transfer, and a repeated key moves money once'
 
-request GET "/v1/accounts/$FROM/statement" "$TOKEN"
-expect_status 200 'statement of the source'
-[[ "$(grep -o '"entryId"' <<<"$BODY" | wc -l | tr -d ' ')" == 2 ]] || fail "statement of the source: expected 2 entries: $BODY"
-request GET "/v1/accounts/$TO/statement" "$TOKEN"
-expect_status 200 'statement of the destination'
-[[ "$(grep -o '"entryId"' <<<"$BODY" | wc -l | tr -d ' ')" == 1 ]] || fail "statement of the destination: expected 1 entry: $BODY"
+expect_entries "$FROM" 2
+expect_entries "$TO" 1
 step 'statements'
 
 request GET /v1/accounts
