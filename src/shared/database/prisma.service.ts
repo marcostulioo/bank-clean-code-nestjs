@@ -34,6 +34,11 @@ export const DEFAULT_DATABASE_LIMITS: DatabaseLimits = {
 /** Token so tests can shorten the limits instead of waiting them out. */
 export const DATABASE_LIMITS = Symbol('DATABASE_LIMITS');
 
+/** `@types/pg` declares the hook as returning nothing, but pg-pool awaits the promise. */
+type PoolConfig = Omit<pg.PoolConfig, 'onConnect'> & {
+  readonly onConnect: (client: pg.ClientBase) => Promise<void>;
+};
+
 /** The state of one unit of work, shared by every async continuation started inside it. */
 interface Unit {
   readonly client: DatabaseClient;
@@ -63,15 +68,20 @@ export class PrismaService implements OnApplicationShutdown {
     config: AppConfig,
     @Inject(DATABASE_LIMITS) private readonly limits: DatabaseLimits,
   ) {
-    this.pool = new pg.Pool({
+    const poolConfig: PoolConfig = {
       connectionString: config.databaseUrl,
       connectionTimeoutMillis: limits.connectionTimeoutMs,
       statement_timeout: limits.statementTimeoutMs,
       query_timeout: limits.queryTimeoutMs,
       // The Prisma adapter reads a `timestamptz` without its offset, so under any other zone the
-      // instant comes back shifted. UTC makes the session independent of the database default.
-      options: '-c timezone=UTC',
-    });
+      // instant comes back shifted. A statement and not the `options` startup parameter: `options`
+      // in DATABASE_URL would replace that one. pg-pool waits for this hook before it hands out a
+      // new connection, and when it fails it closes the connection and rejects the caller.
+      onConnect: async (client) => {
+        await client.query("SET TIME ZONE 'UTC'");
+      },
+    };
+    this.pool = new pg.Pool(poolConfig);
     // An idle connection that dies emits `error`; with no listener that would crash the process.
     // The pool discards the dead client by itself.
     this.pool.on('error', () => undefined);

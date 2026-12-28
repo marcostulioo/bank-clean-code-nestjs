@@ -8,6 +8,12 @@ export interface TcpProxy {
   /** Holds back the bytes of every connection (delayed, not lost) until `release`. */
   hold: () => void;
   release: () => void;
+  /**
+   * Breaks the connection that next sends `text`, once. `statement`: the text never reaches
+   * Postgres, nor does anything after it. `answer`: Postgres runs it, but no reply comes back. The
+   * client cannot tell the two apart, which is the point.
+   */
+  loseNext: (what: 'statement' | 'answer', text: string) => void;
   close: () => Promise<void>;
 }
 
@@ -16,6 +22,8 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
   const target = new URL(targetUrl);
   const open = new Set<Socket>();
   const muted = new WeakSet<Socket>();
+  const unanswered = new WeakSet<Socket>();
+  let loss: { what: 'statement' | 'answer'; text: string } | undefined;
   let held: (() => void)[] | undefined;
 
   const forward = (from: Socket, to: Socket, chunk: Buffer): void => {
@@ -31,14 +39,18 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
     const upstream = connect(Number(target.port), target.hostname);
     upstream.on('error', () => undefined);
     client.on('data', (chunk) => {
+      if (loss && chunk.includes(loss.text)) {
+        (loss.what === 'statement' ? muted : unanswered).add(client);
+        loss = undefined;
+      }
       forward(client, upstream, chunk);
     });
     upstream.on('data', (chunk) => {
-      forward(upstream, client, chunk);
+      if (!unanswered.has(client)) forward(upstream, client, chunk);
     });
     client.on('close', () => upstream.destroy());
     upstream.on('close', () => {
-      if (!muted.has(client)) client.destroy();
+      if (!muted.has(client) && !unanswered.has(client)) client.destroy();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -60,6 +72,9 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
       const queued = held ?? [];
       held = undefined;
       for (const write of queued) write();
+    },
+    loseNext(what, text) {
+      loss = { what, text };
     },
     async close() {
       for (const socket of open) socket.destroy();
