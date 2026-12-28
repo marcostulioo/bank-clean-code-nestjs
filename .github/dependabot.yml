@@ -1,0 +1,28 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # typescript-eslint 8 supports TypeScript below 6.1 only, so 7 would break the lint step.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+      # Prisma 8 is a rewrite; this project stays on 7 until it is moved on purpose.
+      - dependency-name: prisma
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@prisma/*'
+        update-types: ['version-update:semver-major']
+      # engines.node starts at 24, so the types stay on the oldest supported major.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

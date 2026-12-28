@@ -1,0 +1,26 @@
+.git
+.github
+.claude
+.superpowers
+.vscode
+.idea
+.docker
+.stryker-tmp
+node_modules
+dist
+coverage
+reports
+docs
+test
+src/generated
+# Anything that can hold a secret, whatever its name
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+compose.yaml
+Dockerfile
+.dockerignore
+.gitleaksignore

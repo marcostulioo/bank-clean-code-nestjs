@@ -1,0 +1,11 @@
+# Findings in commits that already exist: history is not rewritten, so each one is ignored by
+# fingerprint. gitleaks has no expiry field. Review these entries by 2027-06-28 and delete the
+# ones whose commit is gone.
+
+# Reason: placeholder token in the circleci badge URL of the NestJS starter README (2022). It is
+# the public example from the upstream template, not a credential.
+455cac120bc3867240d9f8dbddcec34dd73a9bdf:README.md:generic-api-key:5
+
+# Reason: made-up JWT secret used as a fixture in a unit test of the config schema. It is not
+# used anywhere outside that test.
+406d2cb421ff2f1bfbb2b8675746f194601b513a:test/unit/shared/config/env.schema.test.ts:generic-api-key:4

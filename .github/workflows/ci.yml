@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      # The e2e tests start Postgres with Testcontainers, which uses the Docker daemon of the runner.
+      # `shell: bash` turns on pipefail, so a failing verify is not hidden by tee.
+      - name: Verify
+        shell: bash
+        run: npm run verify 2>&1 | tee verify.log
+      - name: Keep the full output of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-output
+          path: verify.log
+          if-no-files-found: warn
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # gitleaks scans every commit, not only the latest.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        run: >-
+          docker run --rm --volume "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
+          git --redact --no-banner --verbose /repo
+      - name: npm audit
+        run: npm audit --audit-level=high
+      - name: Build the images
+        run: |
+          docker build --target runtime --tag bank-api:ci .
+          docker build --target migrate --tag bank-migrate:ci .
+      # Only vulnerabilities that have a fix fail the build; the rest wait for an upstream release.
+      - name: Trivy scan of the API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bank-api:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Trivy scan of the migration image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bank-migrate:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate a JWT secret for this run
+        run: |
+          secret="$(openssl rand -base64 48 | tr -d '\n')"
+          echo "::add-mask::$secret"
+          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+      - name: Start the stack
+        run: docker compose up --detach --build --wait
+      # The second run proves the script can repeat against the same database.
+      - name: Smoke test
+        run: |
+          scripts/smoke.sh
+          scripts/smoke.sh
+      - name: API stops fast and cleanly on SIGTERM
+        run: |
+          api="$(docker compose ps --all --quiet api)"
+          start="$(date +%s)"
+          docker compose stop api
+          elapsed="$(($(date +%s) - start))"
+          code="$(docker inspect --format '{{.State.ExitCode}}' "$api")"
+          echo "stopped in ${elapsed}s with exit code ${code}"
+          [ "$elapsed" -lt 5 ] && [ "$code" -eq 0 ]
+      - name: Compose logs
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Remove the stack
+        if: always()
+        run: docker compose down --volumes
+
+  # `test:mutation` is added by a later task; until then this job fails on pull requests.
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run test:mutation
