@@ -168,6 +168,21 @@ describe('maskCredentials', () => {
     ],
     ['an object printed by Node', "{ user: 'app', password: 'LEAK', port: 5432 }"],
     ['an object with quoted keys', "{ 'password': 'LEAK' }"],
+    [
+      'a URL followed, far away in the same token, by another @',
+      `{"url":"postgresql://app:LEAK@db/x","pad":"${'p'.repeat(5_000)}","email":"ana@x.com"}`,
+    ],
+    [
+      'http credentials followed, far away in the same token, by another @',
+      `{"url":"https://app:LEAK@api.test/x","pad":"${'p'.repeat(5_000)}","email":"ana@x.com"}`,
+    ],
+    ['a token with spaces around the equals sign', 'retry with token = LEAK now'],
+    ['a prefixed token with spaces around the equals sign', 'access_token = LEAK'],
+    ['a token called unexpected', 'Unexpected token = LEAK'],
+    ['a token in an object printed by Node', "{ token: 'LEAK' }"],
+    ['a camel case token in an object printed by Node', "{ id: 1, refreshToken: 'LEAK' }"],
+    ['a token Node prints in double quotes', '{ accessToken: "LE\'AK LEAK" }'],
+    ['a token Node prints in backticks', '{ token: `LEAK\'" LEAK` }'],
   ])('masks %s', (_name, text) => {
     expect(maskCredentials(`failed: ${text} (retrying)`)).not.toContain('LEAK');
   });
@@ -190,8 +205,13 @@ describe('maskCredentials', () => {
       'a'.repeat(1_000_000),
       'a.'.repeat(500_000),
       'x://:'.repeat(200_000),
+      `x@${'x://:'.repeat(200_000)}`,
       `password${' '.repeat(1_000_000)}`,
       `postgresql://${'a:'.repeat(500_000)}`,
+      `${'http://a:b/'.repeat(90_000)}@`,
+      'x://a:b@'.repeat(125_000),
+      `token =${' '.repeat(1_000_000)}`,
+      `token:${' '.repeat(1_000_000)}`,
     ];
     const started = performance.now();
     for (const input of inputs) maskCredentials(input);

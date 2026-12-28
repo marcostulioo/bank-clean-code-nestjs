@@ -12,36 +12,31 @@ const SCHEME = /\b[a-z][a-z0-9+.-]{0,30}:\/\//gi;
 // password=..., password = ..., "password": "...", { password: 'x' }, ?sslpassword=...,
 // &access_token=...: a query string, a key/value connection string, JSON or an object printed by
 // Node. The value is quoted (an unclosed quote runs to the end) or runs to the next space or "&".
-// `token` only counts without spaces around "=", so "Unexpected token = in JSON" stays readable.
-// Over-masking beats leaking.
+// `token` is also a word of parser errors, so "Unexpected token = in JSON" stays readable, and
+// after a bare `token:` only a quoted value counts. Over-masking beats leaking.
 const SECRET_PAIR =
-  /\b([\w.-]{0,64}(?:(?:password|passwd|pwd|secret|api[_-]?key)(?:["']\s*:|\s*[=:])|token(?:["']\s*:|=))\s*)("[^"]*"?|'[^']*'?|[^\s&]+)/gi;
+  /\b([\w.-]{0,64}(?:(?:password|passwd|pwd|secret|api[_-]?key)(?:["']\s*:|\s*[=:])|token(?:["']\s*:|\s*=(?!\s*in JSON\b)|\s*:(?=\s*["'`])))\s*)("[^"]*"?|'[^']*'?|`[^`]*`?|[^\s&]+)/gi;
 
 // scheme://userinfo@host. For http(s) the authority ends at the first "/", "?" or "#", so an "@"
 // further on belongs to the path. For other schemes (databases) a password may hold "/", "?" and
-// "@", so the userinfo runs to the last "@" of the token, within MAX_USERINFO characters. The
+// "@", so the userinfo runs to the last "@" within MAX_USERINFO characters of the scheme. Each URL
+// looks only at its own window: an unrelated "@" far away in the same text must not hide it. The
 // userinfo is split at its first ":".
 function maskUrlCredentials(text: string): string {
   return text.replace(/\S+/g, (token) => {
-    const last = token.lastIndexOf('@');
-    if (last < 0) return token;
+    if (!token.includes('@')) return token;
     let out = '';
     let done = 0;
     for (const match of token.matchAll(SCHEME)) {
-      const start = match.index;
-      const bodyStart = start + match[0].length;
-      if (start < done || bodyStart > last || last - bodyStart > MAX_USERINFO) continue;
-      let at = last;
-      if (/^https?:/i.test(match[0])) {
-        const window = token.slice(bodyStart, bodyStart + MAX_USERINFO + 1);
-        const stop = window.search(/[/?#]/);
-        if (stop >= 0) at = token.lastIndexOf('@', bodyStart + stop - 1);
-      }
-      if (at < bodyStart) continue;
-      const separator = token.indexOf(':', bodyStart);
-      if (separator < 0 || separator > at) continue;
-      out += `${token.slice(done, separator)}:***@`;
-      done = at + 1;
+      const bodyStart = match.index + match[0].length;
+      if (match.index < done) continue;
+      const window = token.slice(bodyStart, bodyStart + MAX_USERINFO + 1);
+      const stop = /^https?:/i.test(match[0]) ? window.search(/[/?#]/) : -1;
+      const userinfo = window.slice(0, window.lastIndexOf('@', stop < 0 ? undefined : stop) + 1);
+      const separator = userinfo.indexOf(':');
+      if (separator < 0) continue;
+      out += `${token.slice(done, bodyStart + separator)}:***@`;
+      done = bodyStart + userinfo.length;
     }
     return out + token.slice(done);
   });
