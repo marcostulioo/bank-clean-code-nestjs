@@ -108,7 +108,7 @@ export class PrismaService implements OnApplicationShutdown {
       statement_timeout: limits.statementTimeoutMs,
       // Covers what `statement_timeout` cannot: a transaction with no statement running. If the
       // network dies without closing the connection, Postgres would keep the transaction and its
-      // locks until TCP notices, which takes hours by default, and nobody could use those accounts.
+      // locks until TCP notices, which takes hours by default, and nobody could use those rows.
       // No live unit is cut short: Prisma ends every one after this same time.
       idle_in_transaction_session_timeout: limits.transactionTimeoutMs,
       query_timeout: limits.queryTimeoutMs,

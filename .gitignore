@@ -38,6 +38,11 @@ lerna-debug.log*
 
 # ENV
 .env
+
+# Local agent settings. The recipes in .claude/skills are committed.
+.claude/settings.local.json
+CLAUDE.local.md
+
 # Tooling
 .stryker-tmp
 /reports

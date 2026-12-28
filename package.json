@@ -15,6 +15,7 @@
     "test:unit": "vitest run --project unit --passWithNoTests",
     "test:arch": "vitest run --project arch",
     "test:e2e": "vitest run --project e2e",
+    "test:mutation": "stryker run",
     "setup": "node scripts/setup.mjs",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

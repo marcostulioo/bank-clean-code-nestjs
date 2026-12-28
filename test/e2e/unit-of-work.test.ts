@@ -113,7 +113,7 @@ describe('unit of work', () => {
       // a silent rollback, so the unit must not report success.
       await expect(
         uow.run(async () => {
-          await insert('money');
+          await insert('caught');
           await prisma.client.$executeRaw`INSERT INTO note (label) VALUES (${null})`.catch(
             () => undefined,
           );
@@ -244,7 +244,7 @@ describe('unit of work', () => {
   });
 
   // A repository that silently used the root client inside a transaction would write outside it:
-  // a failed transfer would keep half of its money movement.
+  // a failed use case would keep part of its writes.
   describe('client', () => {
     it('is the root client outside a run and again after it', async () => {
       const root = prisma.client;
@@ -618,9 +618,9 @@ describe('unit of work on a connection that stalls in the middle of a transactio
     // The network stalls (bytes delayed, not lost): the statement times out, and so does the
     // ROLLBACK that follows. The connection then still has the transaction open.
     const failed = uow.run(async () => {
-      await insert('dead-money');
+      await insert('dead');
       proxy.hold();
-      await insert('dead-money-2');
+      await insert('dead-2');
     });
     await expect(failed).rejects.toThrow();
     await pause(1_500);

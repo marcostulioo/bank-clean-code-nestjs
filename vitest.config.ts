@@ -2,7 +2,9 @@ import swc from 'unplugin-swc';
 import { defineConfig } from 'vitest/config';
 
 // SWC (not esbuild) is required: esbuild does not emit decorator metadata, which Nest DI reads.
-const transform = swc.vite({ module: { type: 'es6' } });
+export const transform = swc.vite({ module: { type: 'es6' } });
+
+export const UNIT_TESTS = ['test/unit/**/*.test.ts'];
 
 export default defineConfig({
   plugins: [transform],
@@ -10,7 +12,7 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: 'unit', include: ['test/unit/**/*.test.ts'] },
+        test: { name: 'unit', include: UNIT_TESTS },
       },
       {
         extends: true,

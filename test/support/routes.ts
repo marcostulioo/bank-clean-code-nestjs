@@ -5,7 +5,7 @@ import type { NestNodeApplication } from '@nestjs/platform-node';
 
 export interface Route {
   method: 'get' | 'post' | 'put' | 'patch' | 'delete';
-  /** As a client calls it, parameters included: `/v1/accounts/:id`. */
+  /** As a client calls it, parameters included: `/v1/users/:id`. */
   path: string;
 }
 

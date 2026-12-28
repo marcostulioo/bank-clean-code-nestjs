@@ -121,7 +121,8 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
-  # `test:mutation` is added by a later task; until then this job fails on pull requests.
+  # Stryker mutates domain and application and judges the mutants with the unit tests only (about
+  # ten seconds locally). It fails below a score of 80, see stryker.config.json.
   mutation:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
