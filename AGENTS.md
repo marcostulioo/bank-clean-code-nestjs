@@ -52,6 +52,7 @@ lists what they cannot see. Use a recipe for your task before editing.
 - A setting is read in `src/shared/config/env.schema.ts` and listed in `.env.example`.
 - Do not catch a database error inside `UnitOfWork.run` and carry on: the unit still rejects. Do
   not run queries at the same time inside one unit (no `Promise.all` of queries).
+- Catch only the error types you mean to translate and rethrow the rest: a bare `catch` hides bugs.
 - Never throw inside a unit whose writes must survive: return a result, let it commit, then throw
   (`src/modules/auth/application/refresh-session.use-case.ts`). A check on locked rows runs after
   the lock.

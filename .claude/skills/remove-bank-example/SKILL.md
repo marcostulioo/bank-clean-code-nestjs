@@ -72,15 +72,19 @@ money routes. Bring them back from git history when a feature needs them.
    ```
    The folders under `test/arch/fixtures` keep the names `accounts` and `transactions` on purpose:
    they are small made-up trees that prove each boundary rule, and import nothing of the real code.
-8. Rename. `bank` is also the name of the project. Pick yours (lowercase letters and digits: it
-   becomes the database user and name) and replace `bank` and `Bank` in `package.json` (`name`),
+8. Rename. `bank` is also the name of the project. If you started its stack, run
+   `docker compose down --volumes` first: it deletes the local database, and once `compose.yaml` has
+   the new name, or `.env` is gone, compose no longer finds the old one. Then pick your name
+   (lowercase letters and digits: it becomes the database user and name) and replace `bank` and `Bank` in `package.json` (`name`),
    `compose.yaml` (project, database user and name, URLs), `.env.example`, `scripts/setup.mjs` (the
    pattern that writes the password into `DATABASE_URL`), `src/shared/config/env.schema.ts` (default
    JWT issuer and audience), `src/shared/http/openapi.ts` (title), `.github/workflows/ci.yml` (image
    tags), `test/support/test-config.ts`, `test/unit/shared/config/env.schema.test.ts`,
    `test/e2e/platform.test.ts` and `test/unit/shared/logging/error-serializer.test.ts`. The database
    user, name and URLs must agree across `compose.yaml`, `.env.example` and `scripts/setup.mjs`. Then
-   run `npm install --package-lock-only` to rename the project in `package-lock.json`, and search:
+   run `npm install --package-lock-only` to rename the project in `package-lock.json`. The untracked
+   `.env` still holds the old database user and name, so delete it and run `npm run setup` again
+   (keep a copy of any other value you changed in it). Now search:
    ```
    grep -rliIw bank . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=generated --exclude-dir=fixtures --exclude-dir=.stryker-tmp --exclude-dir=reports --exclude-dir=dist
    ```
