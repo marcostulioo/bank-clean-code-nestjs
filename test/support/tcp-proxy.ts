@@ -11,9 +11,11 @@ export interface TcpProxy {
   /**
    * Breaks the connection that next sends `text`, once. `statement`: the text never reaches
    * Postgres, nor does anything after it. `answer`: Postgres runs it, but no reply comes back. The
-   * client cannot tell the two apart, which is the point.
+   * client cannot tell the two apart, which is the point. `text` is a whole statement: the wire
+   * protocol ends it with a zero byte, so `COMMIT` does not match `READ COMMITTED`. The function
+   * returned tells whether it has happened yet.
    */
-  loseNext: (what: 'statement' | 'answer', text: string) => void;
+  loseNext: (what: 'statement' | 'answer', text: string) => () => boolean;
   close: () => Promise<void>;
 }
 
@@ -74,7 +76,9 @@ export async function startTcpProxy(targetUrl: string): Promise<TcpProxy> {
       for (const write of queued) write();
     },
     loseNext(what, text) {
-      loss = { what, text };
+      const armed = { what, text: `${text}\0` };
+      loss = armed;
+      return () => loss !== armed;
     },
     async close() {
       for (const socket of open) socket.destroy();

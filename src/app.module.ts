@@ -1,6 +1,7 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { AccountsModule } from './modules/accounts/index.js';
 import { AuthModule } from './modules/auth/index.js';
+import { TransactionsModule } from './modules/transactions/index.js';
 import type { AppConfig } from './shared/config/app-config.js';
 import { ConfigModule } from './shared/config/config.module.js';
 import { DatabaseModule } from './shared/database/database.module.js';
@@ -24,6 +25,7 @@ export class AppModule {
         RateLimitModule,
         AuthModule,
         AccountsModule,
+        TransactionsModule,
         HealthModule,
       ],
     };

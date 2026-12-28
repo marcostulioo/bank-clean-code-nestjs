@@ -7,6 +7,7 @@ import { PrismaService } from '../../src/shared/database/prisma.service.js';
 import { Money } from '../../src/shared/domain/money.js';
 import { signUp } from '../support/auth.js';
 import { type TestApp, createTestApp } from '../support/create-test-app.js';
+import { gate, untilWaiting } from '../support/locks.js';
 import { type TestDatabase, createTestDatabase } from '../support/postgres.js';
 
 const MAX = 9_007_199_254_740_991n;
@@ -23,8 +24,6 @@ interface AccountBody {
 interface ListBody {
   items: AccountBody[];
 }
-
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('accounts', () => {
   let db: TestDatabase;
@@ -318,28 +317,6 @@ describe('accounts', () => {
       return account.snapshot().id;
     };
 
-    /** Resolves once some statement of this database is blocked waiting for a lock. */
-    const waitUntilSomeoneWaits = async (): Promise<void> => {
-      for (let attempt = 0; attempt < 200; attempt += 1) {
-        const rows = await db.query(
-          `SELECT 1 FROM pg_stat_activity
-           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-        );
-        if (rows.length > 0) return;
-        await pause(25);
-      }
-      throw new Error('Nobody ever waited for a lock');
-    };
-
-    /** A promise that stays pending until `open()` is called, to hold a unit of work still. */
-    const gate = () => {
-      let open!: () => void;
-      const closed = new Promise<void>((resolve) => {
-        open = resolve;
-      });
-      return { closed, open };
-    };
-
     it('refuses lockByIds outside a unit of work', async () => {
       await expect(accounts.lockByIds([randomUUID()])).rejects.toThrow(/inside UnitOfWork\.run/);
     });
@@ -373,7 +350,7 @@ describe('accounts', () => {
       await held.closed;
 
       const waiter = uow.run(() => accounts.lockByIds([high, mid, low]));
-      await waitUntilSomeoneWaits();
+      await untilWaiting(db);
       // The waiter is stuck on `mid`. `SKIP LOCKED` shows which of the others it already holds.
       const free = await db.query(
         `SELECT id FROM accounts WHERE id IN ('${low}', '${high}') FOR UPDATE SKIP LOCKED`,
@@ -427,7 +404,7 @@ describe('accounts', () => {
         secondDone = true;
         return account?.snapshot().balanceCents;
       });
-      await waitUntilSomeoneWaits();
+      await untilWaiting(db);
       expect(secondDone).toBe(false);
 
       holding.open();
@@ -455,7 +432,7 @@ describe('accounts', () => {
         .post(`/v1/accounts/${id}/close`)
         .set(as(ana))
         .then((res) => res);
-      await waitUntilSomeoneWaits();
+      await untilWaiting(db);
       holding.open();
       await deposit;
       const res = await closing;

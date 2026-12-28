@@ -93,10 +93,11 @@ describe('the time zone of a pooled connection', () => {
 
   it('never hands out a connection whose zone could not be set', async () => {
     const service = connect(proxy.url, { queryTimeoutMs: 500 });
-    proxy.loseNext('statement', 'SET TIME ZONE');
+    const lost = proxy.loseNext('statement', "SET TIME ZONE 'UTC'");
 
     // The caller gets the error instead of a connection in the wrong zone.
     await expect(service.ping(5_000)).rejects.toThrow('Query read timeout');
+    expect(lost()).toBe(true);
     // The broken connection left the pool: the next caller gets a new one.
     expect(await show(service, 'timezone')).toBe('UTC');
   });

@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import type { AppConfig } from './shared/config/app-config.js';
 import { setupOpenApi } from './shared/http/openapi.js';
+import { IDEMPOTENCY_REPLAYED_HEADER } from './shared/http/idempotency-key.decorator.js';
 import { ProblemDetailsFilter } from './shared/http/problem-details.filter.js';
 import { requestIdMiddleware } from './shared/http/request-id.js';
 import { createValidationPipe } from './shared/http/zod-types.js';
@@ -26,7 +27,7 @@ export function configureApp(app: NestNodeApplication, config: AppConfig): void 
   app.use(helmet());
   app.enableCors({
     origin: [...config.corsOrigins],
-    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+    exposedHeaders: ['X-Request-Id', 'Retry-After', IDEMPOTENCY_REPLAYED_HEADER],
   });
   app.useBodyParser('json', { limit: BODY_LIMIT });
 
