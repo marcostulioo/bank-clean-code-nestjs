@@ -41,9 +41,20 @@ class ProbeController {
     throw new Error('connect ECONNREFUSED db.internal:5432');
   }
 
+  @Get('second')
+  second(): { ok: true } {
+    return { ok: true };
+  }
+
   @AuthRateLimit()
   @Get('auth')
   auth(): { ok: true } {
+    return { ok: true };
+  }
+
+  @AuthRateLimit()
+  @Get('auth-other')
+  authOther(): { ok: true } {
     return { ok: true };
   }
 }
@@ -226,22 +237,58 @@ describe('platform', () => {
   });
 
   describe('logging', () => {
-    it('writes neither the Authorization header nor a password to the log', async () => {
+    it('logs only an allow-list of request fields', async () => {
       const { logLines } = await boot();
-      const token = 'Bearer eyJ-super-secret-token-value';
-      const password = 'hunter2-hunter2';
+
+      await http()
+        .get('/v1/probe?token=query-secret-value&page=2')
+        .set('Authorization', 'Bearer eyJ-super-secret-token-value')
+        .set('Cookie', 'session=cookie-secret-value')
+        .set('X-Api-Key', 'api-key-secret-value')
+        .set('Proxy-Authorization', 'Basic proxy-secret-value')
+        .set('User-Agent', 'probe-agent/1.0');
+
+      const output = logLines().join('\n');
+      const entry = logLines()
+        .map((line) => JSON.parse(line) as { req?: { url?: string; headers?: object } })
+        .find((e) => e.req?.url === '/v1/probe');
+      expect(entry?.req?.headers).toEqual({ 'user-agent': 'probe-agent/1.0' });
+      for (const secret of [
+        'eyJ-super-secret-token-value',
+        'cookie-secret-value',
+        'api-key-secret-value',
+        'proxy-secret-value',
+        'query-secret-value',
+      ]) {
+        expect(output).not.toContain(secret);
+      }
+    });
+
+    it('never writes a request body to the log', async () => {
+      const { logLines } = await boot();
 
       await http()
         .post('/v1/probe/echo')
-        .set('Authorization', token)
-        .set('Cookie', 'session=cookie-secret-value')
-        .send({ name: 'ana', password });
+        .send({ name: 'body-marker-ana', password: 'hunter2-hunter2', extra: 'body-marker-x' });
 
       const output = logLines().join('\n');
       expect(output).toContain('/v1/probe/echo');
-      expect(output).not.toContain('eyJ-super-secret-token-value');
-      expect(output).not.toContain(password);
-      expect(output).not.toContain('cookie-secret-value');
+      expect(output).not.toContain('body-marker');
+      expect(output).not.toContain('hunter2');
+    });
+
+    it('stays quiet for /health and /health/..., but logs look-alike paths', async () => {
+      const { logLines } = await boot();
+
+      await http().get('/health/live');
+      await http().get('/healthz');
+      await http().get('/health-admin');
+
+      const urls = logLines()
+        .map((line) => (JSON.parse(line) as { req?: { url?: string } }).req?.url)
+        .filter(Boolean);
+      expect(urls).toEqual(expect.arrayContaining(['/healthz', '/health-admin']));
+      expect(urls).not.toContain('/health/live');
     });
   });
 
@@ -264,6 +311,19 @@ describe('platform', () => {
       });
     });
 
+    it('counts one bucket per IP across all routes', async () => {
+      await boot();
+      for (let i = 0; i < 50; i += 1) {
+        expect((await http().get('/v1/probe')).status).toBe(200);
+        expect((await http().get('/v1/probe/second')).status).toBe(200);
+      }
+      const limited = await http().get('/v1/probe/second');
+
+      expect(limited.status).toBe(429);
+      expect(limited.headers['retry-after']).toMatch(/^\d+$/);
+      expect((await http().get('/v1/probe')).status).toBe(429);
+    });
+
     it('never limits the liveness probe', async () => {
       await boot({ rateLimit: { limit: 2, ttlSeconds: 60, authLimit: 5 } });
       for (let i = 0; i < 10; i += 1) {
@@ -284,6 +344,15 @@ describe('platform', () => {
       expect((await http().get('/v1/probe')).status).toBe(200);
     });
 
+    it('gives each @AuthRateLimit() route its own bucket', async () => {
+      await boot({ rateLimit: { limit: 100, ttlSeconds: 60, authLimit: 1 } });
+
+      expect((await http().get('/v1/probe/auth')).status).toBe(200);
+      expect((await http().get('/v1/probe/auth')).status).toBe(429);
+      expect((await http().get('/v1/probe/auth-other')).status).toBe(200);
+      expect((await http().get('/v1/probe/auth-other')).status).toBe(429);
+    });
+
     it('ignores X-Forwarded-For when TRUST_PROXY is unset', async () => {
       await boot({ rateLimit: { limit: 3, ttlSeconds: 60, authLimit: 5 } });
       for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
@@ -293,11 +362,18 @@ describe('platform', () => {
       expect(spoofed.status).toBe(429);
     });
 
-    it('keys on X-Forwarded-For when the proxy is trusted', async () => {
-      await boot({ trustProxy: true, rateLimit: { limit: 1, ttlSeconds: 60, authLimit: 5 } });
-      expect((await http().get('/v1/probe').set('X-Forwarded-For', '1.1.1.1')).status).toBe(200);
-      expect((await http().get('/v1/probe').set('X-Forwarded-For', '2.2.2.2')).status).toBe(200);
-      expect((await http().get('/v1/probe').set('X-Forwarded-For', '1.1.1.1')).status).toBe(429);
+    it('keys on the client address a trusted proxy reports, not on a spoofed left-most entry', async () => {
+      await boot({
+        trustProxy: ['loopback'],
+        rateLimit: { limit: 1, ttlSeconds: 60, authLimit: 5 },
+      });
+      const get = (forwarded: string): Promise<{ status: number }> =>
+        http().get('/v1/probe').set('X-Forwarded-For', forwarded);
+
+      // The proxy appends the real client (9.9.9.9); the client forged what comes before.
+      expect((await get('1.1.1.1, 9.9.9.9')).status).toBe(200);
+      expect((await get('2.2.2.2, 9.9.9.9')).status).toBe(429);
+      expect((await get('8.8.8.8')).status).toBe(200);
     });
   });
 

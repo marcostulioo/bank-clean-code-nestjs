@@ -13,8 +13,8 @@ export interface AppConfigValues {
   };
   readonly refreshTtlSeconds: number;
   readonly corsOrigins: readonly string[];
-  /** `false` trusts no proxy; `true` trusts all; a list holds addresses, subnets or keywords. */
-  readonly trustProxy: boolean | readonly string[];
+  /** `false` trusts no proxy; a list holds explicit addresses, subnets or named ranges. Never "all". */
+  readonly trustProxy: false | readonly string[];
   readonly rateLimit: {
     readonly limit: number;
     readonly ttlSeconds: number;
@@ -33,7 +33,7 @@ export class AppConfig implements AppConfigValues {
   readonly jwt: AppConfigValues['jwt'];
   readonly refreshTtlSeconds: number;
   readonly corsOrigins: readonly string[];
-  readonly trustProxy: boolean | readonly string[];
+  readonly trustProxy: false | readonly string[];
   readonly rateLimit: AppConfigValues['rateLimit'];
   readonly logLevel: LogLevel;
   readonly openApiEnabled: boolean;

@@ -6,13 +6,41 @@ import { AppConfig } from '../config/app-config.js';
 /** Where log lines are written. A token so tests can capture them instead of reading stdout. */
 export const LOG_DESTINATION = Symbol('LOG_DESTINATION');
 
-// Never log credentials. The request body is not logged at all; these paths are a second wall.
-export const REDACTED_PATHS = [
-  'req.headers.authorization',
-  'req.headers.cookie',
-  'req.body.password',
-  'req.body.refreshToken',
-];
+const LOGGED_HEADERS = ['user-agent', 'content-type'];
+
+function pathOf(url: string | undefined): string {
+  return (url ?? '').split('?')[0] ?? '';
+}
+
+// An allow-list, not a redaction list: a header or query parameter nobody thought of (x-api-key,
+// proxy-authorization, ?token=) stays out of the log by default. Bodies are never logged.
+function serializeRequest(req: {
+  id?: unknown;
+  method?: string;
+  url?: string;
+  remoteAddress?: string;
+  headers?: Record<string, unknown>;
+}): object {
+  const headers = Object.fromEntries(
+    LOGGED_HEADERS.flatMap((name) => {
+      const value = req.headers?.[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+  return {
+    id: req.id,
+    method: req.method,
+    url: pathOf(req.url),
+    remoteAddress: req.remoteAddress,
+    headers,
+  };
+}
+
+// Orchestrators probe /health often; /healthz or /health-admin are different paths and stay logged.
+function isHealthPath(url: string | undefined): boolean {
+  const path = pathOf(url);
+  return path === '/health' || path.startsWith('/health/');
+}
 
 @Module({
   imports: [
@@ -23,11 +51,13 @@ export const REDACTED_PATHS = [
         pinoHttp: [
           {
             level: config.logLevel,
-            redact: { paths: REDACTED_PATHS, censor: '[Redacted]' },
-            // Response headers (CSP, HSTS...) are identical on every line: noise, not signal.
-            serializers: { res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }) },
+            serializers: {
+              req: serializeRequest,
+              // Response headers (CSP, HSTS...) are identical on every line: noise, not signal.
+              res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+            },
             // pino-http reads req.id, which the request-id middleware already set.
-            autoLogging: { ignore: (req) => req.url?.startsWith('/health') ?? false },
+            autoLogging: { ignore: (req) => isHealthPath(req.url) },
             customLogLevel: (_req, res, error) => {
               if (error || res.statusCode >= 500) return 'error';
               return res.statusCode >= 400 ? 'warn' : 'info';

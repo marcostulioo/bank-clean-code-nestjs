@@ -17,11 +17,13 @@ type Problem = Pick<ProblemDetails, 'status' | 'code' | 'detail' | 'errors'>;
 const UNEXPECTED: Problem = { status: 500, code: 'INTERNAL_ERROR', detail: 'Unexpected error' };
 
 // body-parser and similar middleware raise plain errors that carry a status instead of an HttpException.
+// Only `expose === true` marks the message as written for the client: an upstream SDK error can
+// also carry a 4xx status, and its message may name keys or hosts.
 function statusOfHttpError(error: unknown): number | undefined {
   if (!(error instanceof Error)) return undefined;
   const { status, statusCode, expose } = error as Error & Record<string, unknown>;
   const value = statusCode ?? status;
-  if (typeof value !== 'number' || value < 400 || value > 499 || expose === false) return undefined;
+  if (expose !== true || typeof value !== 'number' || value < 400 || value > 499) return undefined;
   return value;
 }
 
@@ -39,7 +41,9 @@ function toProblem(exception: unknown): Problem {
   }
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
-    return { status, code: codeFor(status), detail: exception.message };
+    // A 5xx message is for the log: it is often written about the failing dependency.
+    const detail = status >= 500 ? UNEXPECTED.detail : exception.message;
+    return { status, code: codeFor(status), detail };
   }
   const status = statusOfHttpError(exception);
   if (status !== undefined && exception instanceof Error) {
@@ -58,9 +62,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<ServerResponse>();
-    if (res.headersSent) return;
-
     const requestId = requestIdOf(res);
+    if (res.headersSent) {
+      // Too late for a problem body. Keep the error, and cut a half-written response so the
+      // client does not take a truncated body for a complete one.
+      this.logger.error({ err: exception, requestId });
+      if (!res.writableEnded) res.destroy();
+      return;
+    }
+
     const problem = toProblem(exception);
     if (problem === UNEXPECTED || problem.status >= 500) {
       // The cause goes to the log only: it may hold hostnames, SQL or secrets.

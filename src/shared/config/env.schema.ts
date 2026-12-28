@@ -62,15 +62,23 @@ function isProxyEntry(entry: string): boolean {
   if (version === 0) return false;
   if (prefix === undefined) return true;
   const max = version === 4 ? 32 : 128;
-  return /^\d+$/.test(prefix) && Number(prefix) <= max;
+  // /0 matches every address, which is `true` in disguise.
+  return /^\d+$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= max;
 }
 
 const trustProxy = z
   .string()
-  .transform((value, ctx): boolean | string[] => {
+  .transform((value, ctx): false | string[] => {
     const trimmed = value.trim();
-    if (trimmed === 'true') return true;
     if (trimmed === 'false') return false;
+    if (trimmed === 'true') {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'true would trust every client to name its own address through X-Forwarded-For. Use explicit addresses or subnets',
+      });
+      return z.NEVER;
+    }
     if (/^\d+$/.test(trimmed)) {
       ctx.addIssue({
         code: 'custom',
@@ -84,7 +92,7 @@ const trustProxy = z
       ctx.addIssue({
         code: 'custom',
         message:
-          'must be true, false, or a comma-separated list of IP addresses, subnets or loopback/linklocal/uniquelocal',
+          'must be false, or a comma-separated list of IP addresses, subnets (never /0) or loopback/linklocal/uniquelocal',
       });
       return z.NEVER;
     }

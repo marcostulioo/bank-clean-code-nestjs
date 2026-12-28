@@ -36,8 +36,11 @@ describe('ProblemDetailsFilter', () => {
     filter = new ProblemDetailsFilter(logger);
   });
 
+  let lastRes: ServerResponse;
+
   function respondTo(exception: unknown, { headersSent = false } = {}): Sent | undefined {
     const res = new ServerResponse(new IncomingMessage(new Socket()));
+    lastRes = res;
     res.setHeader('X-Request-Id', REQUEST_ID);
     if (headersSent) res.flushHeaders();
     let raw: string | undefined;
@@ -157,7 +160,56 @@ describe('ProblemDetailsFilter', () => {
     expect(respondTo('boom')?.body).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
   });
 
-  it('does not write when the response has already started', () => {
-    expect(respondTo(new SampleError('conflict'), { headersSent: true })).toBeUndefined();
+  it('logs the error and destroys a response that already started, instead of dropping it', () => {
+    const cause = new Error('failed mid-stream');
+    const destroy = vi.spyOn(ServerResponse.prototype, 'destroy');
+
+    expect(respondTo(cause, { headersSent: true })).toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: cause, requestId: REQUEST_ID }),
+    );
+    expect(lastRes.destroyed).toBe(true);
+    destroy.mockRestore();
+  });
+
+  it('does not destroy a response that was already completely sent', () => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    res.setHeader('X-Request-Id', REQUEST_ID);
+    res.flushHeaders();
+    Object.defineProperty(res, 'writableEnded', { value: true });
+
+    filter.catch(
+      new SampleError('conflict'),
+      new ExecutionContextHost([new IncomingMessage(new Socket()), res]),
+    );
+
+    expect(res.destroyed).toBe(false);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it('does not trust a status carried by an error that is not marked as safe to expose', () => {
+    const upstream = Object.assign(new Error('Stripe key sk_live_123 rejected'), {
+      status: 401,
+      statusCode: 401,
+    });
+    const exposeFalse = Object.assign(new Error('internal'), { status: 400, expose: false });
+    const sent = respondTo(upstream);
+
+    expect(sent?.status).toBe(500);
+    expect(sent?.body).toMatchObject({ code: 'INTERNAL_ERROR', detail: 'Unexpected error' });
+    expect(sent?.raw).not.toContain('sk_live_123');
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: upstream }));
+    expect(respondTo(exposeFalse)?.status).toBe(500);
+  });
+
+  it('hides the message of an HttpException with status 500 or above and logs it', () => {
+    const cause = new HttpException('database password=hunter2', 503);
+    const sent = respondTo(cause);
+
+    expect(sent?.status).toBe(503);
+    expect(sent?.body).toMatchObject({ code: 'SERVICE_UNAVAILABLE', detail: 'Unexpected error' });
+    expect(sent?.raw).not.toContain('hunter2');
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: cause }));
   });
 });

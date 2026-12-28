@@ -90,13 +90,22 @@ describe('parseEnv other validation', () => {
     );
   });
 
-  it('parses TRUST_PROXY as a boolean or a list of addresses and subnets', () => {
-    expect(parseEnv(validEnv({ TRUST_PROXY: 'true' })).trustProxy).toBe(true);
+  it('parses TRUST_PROXY as false or a list of explicit addresses, subnets and named ranges', () => {
     expect(parseEnv(validEnv({ TRUST_PROXY: 'false' })).trustProxy).toBe(false);
     expect(parseEnv(validEnv({ TRUST_PROXY: 'loopback, 10.0.0.0/8' })).trustProxy).toEqual([
       'loopback',
       '10.0.0.0/8',
     ]);
+    expect(parseEnv(validEnv({ TRUST_PROXY: '203.0.113.7' })).trustProxy).toEqual(['203.0.113.7']);
+  });
+
+  it('refuses TRUST_PROXY=true and any /0 subnet, which let a client choose its own rate-limit key', () => {
+    expect(() => parseEnv(validEnv({ TRUST_PROXY: 'true' }))).toThrow(
+      /TRUST_PROXY.*every client.*explicit addresses/s,
+    );
+    for (const entry of ['0.0.0.0/0', '::/0', '10.0.0.0/8,0.0.0.0/0']) {
+      expect(() => parseEnv(validEnv({ TRUST_PROXY: entry }))).toThrow(/TRUST_PROXY.*\/0/s);
+    }
   });
 
   it('refuses a TRUST_PROXY hop count, which the adapter would read as "trust nobody"', () => {

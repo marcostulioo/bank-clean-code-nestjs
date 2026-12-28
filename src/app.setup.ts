@@ -14,7 +14,7 @@ export const BODY_LIMIT = '100kb';
 export function createHttpAdapter(config: AppConfig): NodeAdapter {
   const { trustProxy } = config;
   return new NodeAdapter({
-    trustProxy: typeof trustProxy === 'boolean' ? trustProxy : [...trustProxy],
+    trustProxy: trustProxy === false ? false : [...trustProxy],
   });
 }
 

@@ -1,9 +1,24 @@
-import { Module, SetMetadata } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { type ExecutionContext, Injectable, Module, SetMetadata } from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppConfig } from '../config/app-config.js';
 
 export const AUTH_RATE_LIMIT = 'AUTH_RATE_LIMIT';
+
+const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
+
+// A named throttler answers `Retry-After-auth`; clients look for the plain `Retry-After`.
+@Injectable()
+class RetryAfterThrottlerGuard extends ThrottlerGuard {
+  protected override setResponseHeader(
+    res: Record<string, unknown>,
+    name: string,
+    value: string | number,
+  ): void {
+    super.setResponseHeader(res, name.startsWith('Retry-After') ? 'Retry-After' : name, value);
+  }
+}
 
 /**
  * Applies the stricter `AUTH_RATE_LIMIT_MAX` budget to a route (login, register). A marker
@@ -13,31 +28,41 @@ export const AUTH_RATE_LIMIT = 'AUTH_RATE_LIMIT';
 export const AuthRateLimit = (): MethodDecorator & ClassDecorator =>
   SetMetadata(AUTH_RATE_LIMIT, true);
 
-// One throttler whose limit depends on the route, rather than a second named one: a named
-// throttler answers with `Retry-After-auth`, and clients look for `Retry-After`.
+// Two throttlers: `default` is one bucket per IP across every route (the global limit), `auth` is
+// one bucket per IP and route, applied only where @AuthRateLimit() is set, on top of the global one.
 @Module({
   imports: [
     ThrottlerModule.forRootAsync({
       inject: [AppConfig, Reflector],
-      useFactory: (config: AppConfig, reflector: Reflector) => ({
-        throttlers: [
-          {
-            name: 'default',
-            ttl: config.rateLimit.ttlSeconds * 1000,
-            limit: (context) =>
-              reflector.getAllAndOverride<boolean | undefined>(AUTH_RATE_LIMIT, [
-                context.getHandler(),
-                context.getClass(),
-              ])
-                ? config.rateLimit.authLimit
-                : config.rateLimit.limit,
-          },
-        ],
-      }),
+      useFactory: (config: AppConfig, reflector: Reflector) => {
+        const ttl = config.rateLimit.ttlSeconds * 1000;
+        const isAuthRoute = (context: ExecutionContext): boolean =>
+          reflector.getAllAndOverride<boolean | undefined>(AUTH_RATE_LIMIT, [
+            context.getHandler(),
+            context.getClass(),
+          ]) === true;
+        return {
+          throttlers: [
+            {
+              name: 'default',
+              ttl,
+              limit: config.rateLimit.limit,
+              // The default key includes the route; the global limit must not.
+              generateKey: (_context, tracker, name) => sha256(`${name}-${tracker}`),
+            },
+            {
+              name: 'auth',
+              ttl,
+              limit: config.rateLimit.authLimit,
+              skipIf: (context) => !isAuthRoute(context),
+            },
+          ],
+        };
+      },
     }),
   ],
   // The key is the client IP, so behind a proxy TRUST_PROXY must be set or everyone shares one bucket.
   // Counters live in memory: with more than one instance, use a shared storage.
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [{ provide: APP_GUARD, useClass: RetryAfterThrottlerGuard }],
 })
 export class RateLimitModule {}
