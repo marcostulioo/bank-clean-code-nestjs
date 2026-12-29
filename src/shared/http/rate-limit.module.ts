@@ -4,7 +4,7 @@ import { APP_GUARD, Reflector } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppConfig } from '../config/app-config.js';
 
-export const AUTH_RATE_LIMIT = 'AUTH_RATE_LIMIT';
+const AUTH_RATE_LIMIT = 'AUTH_RATE_LIMIT';
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
@@ -42,6 +42,8 @@ export const AuthRateLimit = (): MethodDecorator & ClassDecorator =>
             context.getClass(),
           ]) === true;
         return {
+          // The library's own text names its exception class.
+          errorMessage: 'Too many requests, try again later',
           throttlers: [
             {
               name: 'default',

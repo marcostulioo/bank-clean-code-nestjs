@@ -1,4 +1,10 @@
-import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
+import {
+  type ArgumentsHost,
+  Catch,
+  type ExceptionFilter,
+  HttpException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { LoggerService } from '@nestjs/common';
 import type { ServerResponse } from 'node:http';
 import { TemporarilyUnavailableError } from '../application/unit-of-work.js';
@@ -65,6 +71,10 @@ function toProblem(exception: unknown): Problem {
     };
   }
   if (exception instanceof TemporarilyUnavailableError) return TRY_AGAIN;
+  // Nest's own answer to an unknown route repeats the URL, with whatever its query string holds.
+  if (exception instanceof NotFoundException && /^Cannot [A-Z-]+ /.test(exception.message)) {
+    return { status: 404, code: codeFor(404), detail: 'This route does not exist' };
+  }
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
     const { cause } = exception;
@@ -87,9 +97,10 @@ function toProblem(exception: unknown): Problem {
  */
 @Catch()
 export class ProblemDetailsFilter implements ExceptionFilter {
-  constructor(private readonly logger: Pick<LoggerService, 'error'>) {}
+  constructor(private readonly logger: Pick<LoggerService, 'error' | 'warn'>) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
+    const req = host.switchToHttp().getRequest<{ log?: unknown }>();
     const res = host.switchToHttp().getResponse<ServerResponse>();
     const requestId = requestIdOf(res);
     if (res.headersSent) {
@@ -104,6 +115,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (problem === UNEXPECTED || problem.status >= 500) {
       // The cause goes to the log only: it may hold hostnames, SQL or secrets.
       this.logger.error({ err: exception, requestId });
+    } else if (req.log === undefined) {
+      // Refused before the request logger ran (the body parser does this), so this is its only line.
+      this.logger.warn({ requestId, status: problem.status, code: problem.code });
     }
 
     const body: ProblemDetails = {

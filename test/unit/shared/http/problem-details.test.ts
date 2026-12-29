@@ -39,7 +39,11 @@ describe('ProblemDetailsFilter', () => {
 
   let lastRes: ServerResponse;
 
-  function respondTo(exception: unknown, { headersSent = false } = {}): Sent | undefined {
+  function respondTo(
+    exception: unknown,
+    { headersSent = false, log }: { headersSent?: boolean; log?: object } = {},
+  ): Sent | undefined {
+    const req = Object.assign(new IncomingMessage(new Socket()), log === undefined ? {} : { log });
     const res = new ServerResponse(new IncomingMessage(new Socket()));
     lastRes = res;
     res.setHeader('X-Request-Id', REQUEST_ID);
@@ -49,7 +53,7 @@ describe('ProblemDetailsFilter', () => {
       raw = String(chunk);
       return res;
     });
-    filter.catch(exception, new ExecutionContextHost([new IncomingMessage(new Socket()), res]));
+    filter.catch(exception, new ExecutionContextHost([req, res]));
     if (raw === undefined) return undefined;
     return {
       status: res.statusCode,
@@ -104,12 +108,12 @@ describe('ProblemDetailsFilter', () => {
   });
 
   it('maps Nest HttpExceptions to the same shape', () => {
-    expect(respondTo(new NotFoundException('Cannot GET /nope'))?.body).toEqual({
+    expect(respondTo(new NotFoundException('No such report'))?.body).toEqual({
       type: 'about:blank',
       title: 'Not Found',
       status: 404,
       code: 'NOT_FOUND',
-      detail: 'Cannot GET /nope',
+      detail: 'No such report',
       requestId: REQUEST_ID,
     });
     expect(respondTo(new ForbiddenException())?.body).toMatchObject({
@@ -121,6 +125,42 @@ describe('ProblemDetailsFilter', () => {
       code: 'TOO_MANY_REQUESTS',
       detail: 'Slow down',
     });
+  });
+
+  it.each(['Cannot GET /nope?token=hunter2', 'Cannot M-SEARCH http://ana:hunter2@host/nope'])(
+    'answers a route that does not exist with a fixed detail, not with "%s"',
+    (message) => {
+      const sent = respondTo(new NotFoundException(message));
+      expect(sent?.body).toMatchObject({
+        status: 404,
+        code: 'NOT_FOUND',
+        detail: 'This route does not exist',
+      });
+      expect(sent?.raw).not.toContain('hunter2');
+    },
+  );
+
+  // The body parser runs before the request logger, so nothing else would log its refusals.
+  it('logs a refusal of a request that never reached the request logger', () => {
+    respondTo(
+      Object.assign(new Error('echo: hunter2'), {
+        status: 400,
+        expose: true,
+        type: 'entity.parse.failed',
+        body: 'hunter2',
+      }),
+    );
+    expect(logger.warn.mock.calls).toEqual([
+      [{ requestId: REQUEST_ID, status: 400, code: 'BAD_REQUEST' }],
+    ]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('leaves the line to the request logger when there is one, and a 5xx to the error line', () => {
+    respondTo(new SampleError('conflict'), { log: {} });
+    respondTo(new Error('boom'));
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 
   // The message of a library may quote the request, so only the status and the type are used. Nest's

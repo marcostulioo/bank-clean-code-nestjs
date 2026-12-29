@@ -196,6 +196,14 @@ describe('platform', () => {
 
         expect(res.body).toMatchObject({ status, detail });
         expect(res.text).not.toContain('marker99');
+        const lines = logLines().filter((line) => line.includes(res.headers['x-request-id'] ?? ''));
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({
+          level: 40,
+          requestId: res.headers['x-request-id'],
+          status,
+          code: (res.body as { code: string }).code,
+        });
         expect(logLines().join('\n')).not.toContain('marker99');
       },
     );
@@ -221,13 +229,14 @@ describe('platform', () => {
 
     it('answers an unknown route with 404 problem+json', async () => {
       await boot();
-      const res = await http().get('/v1/nope');
+      const res = await http().get('/v1/nope?token=query-secret');
 
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toMatch(PROBLEM_JSON);
       expect(res.body).toMatchObject({
         status: 404,
         code: 'NOT_FOUND',
+        detail: 'This route does not exist',
         requestId: res.headers['x-request-id'],
       });
     });
@@ -284,9 +293,10 @@ describe('platform', () => {
       expect(res.headers['x-request-id']).toBe('trace-me-123456');
       expect(res.body).toMatchObject({ requestId: 'trace-me-123456' });
       const logged = logLines()
-        .map((line) => JSON.parse(line) as { req?: { id?: string; url?: string } })
-        .filter((entry) => entry.req?.url === '/v1/probe/conflict');
+        .filter((line) => line.includes('trace-me-123456'))
+        .map((line) => JSON.parse(line) as { req?: { id?: string; url?: string } });
       expect(logged).toHaveLength(1);
+      expect(logged[0]?.req?.url).toBe('/v1/probe/conflict');
       expect(logged[0]?.req?.id).toBe('trace-me-123456');
     });
   });
@@ -405,6 +415,7 @@ describe('platform', () => {
       expect(limited.body).toMatchObject({
         status: 429,
         code: 'TOO_MANY_REQUESTS',
+        detail: 'Too many requests, try again later',
         requestId: limited.headers['x-request-id'],
       });
     });
