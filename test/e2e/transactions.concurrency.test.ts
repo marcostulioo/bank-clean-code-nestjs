@@ -135,7 +135,7 @@ describe('money under concurrency', () => {
 
       expect(closed.status).toBe(200);
       expect(transferred.status).toBe(422);
-      expect(transferred.body).toMatchObject({ code: 'ACCOUNT_CLOSED' });
+      expect(transferred.body).toMatchObject({ code: 'DESTINATION_ACCOUNT_CLOSED' });
       expect([await bank.entries(from), await bank.entries(to)]).toEqual([[100], []]);
     });
 

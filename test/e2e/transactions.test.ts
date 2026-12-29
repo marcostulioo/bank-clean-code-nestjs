@@ -226,14 +226,14 @@ describe('transactions', () => {
       await db.query(
         `UPDATE accounts SET status = 'closed', closed_at = now() WHERE id = '${closed}'`,
       );
-      for (const res of [
-        await bank.deposit(ana, closed, 1),
-        await bank.withdraw(ana, closed, 1),
-        await bank.transfer(ana, closed, open, 1),
-        await bank.transfer(ana, open, closed, 1),
-      ]) {
+      for (const [res, code] of [
+        [await bank.deposit(ana, closed, 1), 'ACCOUNT_CLOSED'],
+        [await bank.withdraw(ana, closed, 1), 'ACCOUNT_CLOSED'],
+        [await bank.transfer(ana, closed, open, 1), 'ACCOUNT_CLOSED'],
+        [await bank.transfer(ana, open, closed, 1), 'DESTINATION_ACCOUNT_CLOSED'],
+      ] as const) {
         expect(res.status).toBe(422);
-        expect(res.body).toMatchObject({ code: 'ACCOUNT_CLOSED' });
+        expect(res.body).toMatchObject({ code });
       }
       expect(await bank.balance(open)).toBe(500);
     });

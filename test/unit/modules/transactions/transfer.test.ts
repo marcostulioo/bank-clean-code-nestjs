@@ -136,13 +136,33 @@ describe('Transfer', () => {
     await expectNothingChanged();
   });
 
-  it('refuses a closed destination', async () => {
-    await fixture.open(MISSING, BRUNO, 0n);
+  it('says which side is closed', async () => {
+    await fixture.open(MISSING, ANA, 0n);
     await fixture.close(MISSING);
     await expect(run({ destinationAccountId: MISSING })).rejects.toMatchObject({
+      code: 'DESTINATION_ACCOUNT_CLOSED',
+    });
+    await expect(run({ accountId: MISSING })).rejects.toMatchObject({ code: 'ACCOUNT_CLOSED' });
+    await expectNothingChanged();
+  });
+
+  it('tells a sender who cannot pay nothing about the destination', async () => {
+    await fixture.open(MISSING, BRUNO, 0n);
+    await fixture.close(MISSING);
+    await expect(run({ destinationAccountId: MISSING, amountCents: 1_001n })).rejects.toMatchObject(
+      { code: 'INSUFFICIENT_FUNDS' },
+    );
+  });
+
+  it('reports the source first when both sides are closed', async () => {
+    const OTHER = '55555555-5555-4555-8555-555555555555';
+    for (const id of [MISSING, OTHER]) {
+      await fixture.open(id, ANA, 0n);
+      await fixture.close(id);
+    }
+    await expect(run({ accountId: MISSING, destinationAccountId: OTHER })).rejects.toMatchObject({
       code: 'ACCOUNT_CLOSED',
     });
-    await expectNothingChanged();
   });
 
   it('puts both balances back when the ledger cannot be written', async () => {

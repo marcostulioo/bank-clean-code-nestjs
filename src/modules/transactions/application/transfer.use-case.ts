@@ -6,6 +6,7 @@ import {
   type AccountRepository,
   requireOwnedAccount,
 } from '../../accounts/contract.js';
+import { DestinationAccountClosedError } from '../domain/errors.js';
 import { Transaction, assertDifferentAccounts } from '../domain/transaction.js';
 import type { TransactionRepository } from './ports/transaction.repository.js';
 
@@ -39,6 +40,8 @@ export class Transfer {
       if (destination === undefined) throw new AccountNotFoundError();
 
       source.debit(amount);
+      // After the debit, so only a sender who could pay learns about the other account.
+      if (destination.snapshot().status === 'closed') throw new DestinationAccountClosedError();
       destination.credit(amount);
       const transaction = Transaction.transfer({
         from: { accountId, balanceAfterCents: source.snapshot().balanceCents },
