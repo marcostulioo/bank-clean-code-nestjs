@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import pino from 'pino';
 import { AppConfig } from '../config/app-config.js';
-import { maskLogArguments, serializeError } from './error-serializer.js';
+import { maskCredentials, maskLogArguments, serializeError } from './error-serializer.js';
 
 /** Where log lines are written. A token so tests can capture them instead of reading stdout. */
 export const LOG_DESTINATION = Symbol('LOG_DESTINATION');
@@ -15,12 +15,14 @@ function pathOf(url: string | undefined): string {
 
 // An allow-list, not a redaction list: a header or query parameter nobody thought of (x-api-key,
 // proxy-authorization, ?token=) stays out of the log by default. Bodies are never logged.
+// `raw` is the request itself: pino passes a copy with the address of the connection, which behind a
+// proxy is the proxy's. `ip` follows TRUST_PROXY, so the log names the address the rate limit counts.
 function serializeRequest(req: {
   id?: unknown;
   method?: string;
   url?: string;
-  remoteAddress?: string;
   headers?: Record<string, unknown>;
+  raw?: { ip?: string };
 }): object {
   const headers = Object.fromEntries(
     LOGGED_HEADERS.flatMap((name) => {
@@ -31,8 +33,9 @@ function serializeRequest(req: {
   return {
     id: req.id,
     method: req.method,
-    url: pathOf(req.url),
-    remoteAddress: req.remoteAddress,
+    // A request line may hold a whole URL, credentials included.
+    url: maskCredentials(pathOf(req.url)),
+    remoteAddress: req.raw?.ip,
     headers,
   };
 }

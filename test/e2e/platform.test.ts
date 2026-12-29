@@ -1,5 +1,7 @@
 import { Body, Controller, Get, Module, Post } from '@nestjs/common';
 import type { OpenAPIObject, OperationObject, SchemaObject } from '@nestjs/swagger';
+import { get } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -315,6 +317,35 @@ describe('platform', () => {
       ]) {
         expect(output).not.toContain(secret);
       }
+    });
+
+    it('masks the password of a request line that carries a whole URL', async () => {
+      const { app, logLines } = await boot();
+      await app.listen(0, '127.0.0.1');
+      const { port } = app.getHttpServer().address() as AddressInfo;
+      // Proxies write the request line like this; supertest never does.
+      await new Promise((resolve, reject) => {
+        const path = 'http://ana:url-secret-pw@bank.test/v1/probe';
+        get({ host: '127.0.0.1', port, path }, (res) => res.resume().on('end', resolve)).on(
+          'error',
+          reject,
+        );
+      });
+
+      const output = logLines().join('\n');
+      expect(output).toContain('http://ana:***@bank.test/v1/probe');
+      expect(output).not.toContain('url-secret-pw');
+    });
+
+    it.each([
+      ['the client a trusted proxy reports', ['loopback'], '9.9.9.9'],
+      ['the connection when no proxy is trusted', false as const, '127.0.0.1'],
+    ])('records the address the rate limit counts: %s', async (_name, trustProxy, expected) => {
+      const { logLines } = await boot({ trustProxy });
+      await http().get('/v1/probe').set('X-Forwarded-For', '1.1.1.1, 9.9.9.9');
+
+      const { req } = JSON.parse(logLines().at(-1) ?? '{}') as { req?: { remoteAddress?: string } };
+      expect(req?.remoteAddress?.replace('::ffff:', '')).toBe(expected);
     });
 
     it('keeps credentials carried by an error out of the log', async () => {
