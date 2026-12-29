@@ -1,0 +1,138 @@
+// Each model belongs to one module, and only that module's infra layer queries it. The connection
+// URL lives in prisma.config.ts.
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// auth
+model User {
+  id            String         @id @db.Uuid
+  /// Trimmed and lowercase: the CHECK `users_email_normalised` in the migration enforces it.
+  email         String         @unique
+  passwordHash  String         @map("password_hash")
+  createdAt     DateTime       @map("created_at") @db.Timestamptz(3)
+  refreshTokens RefreshToken[]
+  accounts      Account[]
+
+  @@map("users")
+}
+
+// auth
+model RefreshToken {
+  id        String    @id @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// Shared by every token issued from one login; the unit of revocation.
+  familyId  String    @map("family_id") @db.Uuid
+  /// SHA-256 of the token, in hex. The token itself is never stored.
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+enum AccountStatus {
+  open
+  closed
+
+  @@map("account_status")
+}
+
+// accounts
+model Account {
+  id           String        @id @db.Uuid
+  /// RESTRICT: an account is closed, never deleted, so a user who owns one cannot be deleted either.
+  ownerId      String        @map("owner_id") @db.Uuid
+  status       AccountStatus
+  /// Whole cents. The CHECKs `accounts_balance_in_range` and `accounts_status_consistent` in the
+  /// migration keep it between 0 and the largest JSON-safe integer, and at 0 once closed.
+  balanceCents BigInt        @map("balance_cents")
+  createdAt    DateTime      @map("created_at") @db.Timestamptz(3)
+  closedAt     DateTime?     @map("closed_at") @db.Timestamptz(3)
+  owner        User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  entries      LedgerEntry[]
+  sentIn       Transaction[] @relation("source")
+  receivedIn   Transaction[] @relation("destination")
+
+  @@index([ownerId])
+  @@map("accounts")
+}
+
+enum TransactionType {
+  deposit
+  withdrawal
+  transfer
+
+  @@map("transaction_type")
+}
+
+enum EntryDirection {
+  debit
+  credit
+
+  @@map("entry_direction")
+}
+
+// transactions
+/// What happened, once per movement. The amount is on the entries. Append-only, by a trigger.
+model Transaction {
+  id                   String          @id @db.Uuid
+  type                 TransactionType
+  /// Null for a deposit. The CHECK `transactions_accounts_match_type` ties both accounts to the type.
+  sourceAccountId      String?         @map("source_account_id") @db.Uuid
+  /// Null for a withdrawal.
+  destinationAccountId String?         @map("destination_account_id") @db.Uuid
+  createdAt            DateTime        @map("created_at") @db.Timestamptz(3)
+  source               Account?        @relation("source", fields: [sourceAccountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  destination          Account?        @relation("destination", fields: [destinationAccountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  entries              LedgerEntry[]
+
+  @@map("transactions")
+}
+
+// transactions
+/// What it did to each account. For every account the signed sum of its entries is its balance.
+/// Append-only: a trigger in the migration refuses UPDATE, DELETE and TRUNCATE.
+model LedgerEntry {
+  id                String         @id @db.Uuid
+  /// Order of the statement and content of its cursor. Taken while the account row is locked.
+  sequence          BigInt         @default(autoincrement())
+  transactionId     String         @map("transaction_id") @db.Uuid
+  accountId         String         @map("account_id") @db.Uuid
+  direction         EntryDirection
+  amountCents       BigInt         @map("amount_cents")
+  balanceAfterCents BigInt         @map("balance_after_cents")
+  transaction       Transaction    @relation(fields: [transactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  account           Account        @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([transactionId, direction])
+  @@unique([accountId, sequence(sort: Desc)])
+  @@map("ledger_entries")
+}
+
+// shared
+/// The response of a request that carried an `Idempotency-Key`, written in the same database
+/// transaction as its effects.
+model IdempotencyRecord {
+  /// No foreign key: this table is shared infrastructure and does not know the auth module.
+  userId      String   @map("user_id") @db.Uuid
+  key         String
+  /// SHA-256 of what the caller considers the same request, in hex.
+  requestHash String   @map("request_hash")
+  /// `json` and not `jsonb`, which reorders the keys: a replay returns the same bytes. Null only
+  /// inside the transaction that is still running the request.
+  response    Json?    @db.Json
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@id([userId, key])
+  @@map("idempotency_records")
+}

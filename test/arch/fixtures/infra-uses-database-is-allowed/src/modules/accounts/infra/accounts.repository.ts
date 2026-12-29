@@ -1,0 +1,3 @@
+import { prisma } from '../../../shared/database/prisma.service.js';
+
+export const repository = prisma;
