@@ -200,23 +200,41 @@ describe('maskCredentials', () => {
     expect(maskCredentials(text)).toBe(text);
   });
 
-  it('runs in linear time on long input', () => {
-    const inputs = [
-      'a'.repeat(1_000_000),
-      'a.'.repeat(500_000),
-      'x://:'.repeat(200_000),
-      `x@${'x://:'.repeat(200_000)}`,
-      `password${' '.repeat(1_000_000)}`,
-      `postgresql://${'a:'.repeat(500_000)}`,
-      `${'http://a:b/'.repeat(90_000)}@`,
-      'x://a:b@'.repeat(125_000),
-      `token =${' '.repeat(1_000_000)}`,
-      `token:${' '.repeat(1_000_000)}`,
-    ];
-    const started = performance.now();
-    for (const input of inputs) maskCredentials(input);
-    expect(performance.now() - started).toBeLessThan(3_000);
-  });
+  // The same number of characters, as 16 short texts and as one long text. Linear work costs the same
+  // both ways; a regex that backtracks over the whole input costs about 16 times more on the long
+  // one. CPU time, not a clock: a busy machine makes both sides wait, not work.
+  it.each([
+    ['one word', '', 'a'],
+    ['words with dots', '', 'a.'],
+    ['words with dots after an @', 'x@', 'a.'],
+    ['schemes', '', 'x://:'],
+    ['schemes after an @', 'x@', 'x://:'],
+    ['spaces after a password', 'password', ' '],
+    ['a database URL that never ends', 'postgresql://', 'a:'],
+    ['http URLs', '', 'http://a:b/'],
+    ['URLs with credentials', '', 'x://a:b@'],
+    ['spaces after token =', 'token =', ' '],
+    ['spaces after token:', 'token:', ' '],
+  ])(
+    'runs in linear time on %s',
+    (_name, start, unit) => {
+      const text = (length: number): string =>
+        start + unit.repeat(length).slice(start.length, length);
+      const short = Array.from({ length: 16 }, () => text(2_000));
+      const long = [text(32_000)];
+      const cpuTime = (inputs: string[]): number => {
+        const before = process.cpuUsage();
+        for (const input of inputs) maskCredentials(input);
+        const { user, system } = process.cpuUsage(before);
+        return user + system;
+      };
+      const runs = Array.from({ length: 5 }, () => [cpuTime(short), cpuTime(long)] as const);
+
+      const ratio = Math.min(...runs.map(([, l]) => l)) / Math.min(...runs.map(([s]) => s));
+      expect(ratio).toBeLessThan(5);
+    },
+    60_000, // Only a quadratic regex comes near it: long enough to report the ratio.
+  );
 
   it('keeps the rest of the text readable', () => {
     expect(maskCredentials('x postgresql://app:LEAK@db:5432/bank?sslmode=require y')).toBe(
