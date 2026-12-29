@@ -108,8 +108,32 @@ describe('JwtAccessTokenService', () => {
     },
   );
 
-  it('refuses text that is not a token', async () => {
+  const encode = (text: string): string => Buffer.from(text).toString('base64url');
+
+  it.each([
+    ['text', 'not.a.token'],
+    ['a header that is not JSON', `${encode('{oops')}.${encode('{}')}.x`],
+    // The library reads the payload before the signature and lets the JSON error out as it is.
+    ['a payload that is not JSON', `${encode('{"alg":"HS256","typ":"JWT"}')}.${encode('{oops')}.x`],
+    ['no signature', `${encode('{"alg":"none","typ":"JWT"}')}.${encode('{}')}.`],
+  ])('refuses %s', async (_name, token) => {
     const { service } = setup();
-    await expect(service.verify('not.a.token')).rejects.toMatchObject(REFUSED);
+    await expect(service.verify(token)).rejects.toMatchObject(REFUSED);
+  });
+
+  it('refuses a token that is not valid yet', async () => {
+    const { clock, service, claims } = setup();
+    const token = jwtService.sign(claims({ nbf: seconds(clock.now()) + 30 }), {
+      secret: jwt.secret,
+      algorithm: 'HS256',
+    });
+    await expect(service.verify(token)).rejects.toMatchObject(REFUSED);
+  });
+
+  it('lets a fault that is not about the token through, instead of answering 401', async () => {
+    const fault = new TypeError('broken key provider');
+    const broken = new JwtService({ secretOrKeyProvider: () => Promise.reject(fault) });
+    const service = new JwtAccessTokenService(broken, testConfig(), new FixedClock());
+    await expect(service.verify('a.b.c')).rejects.toBe(fault);
   });
 });

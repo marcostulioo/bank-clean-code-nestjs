@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JsonWebTokenError, JwtService } from '@nestjs/jwt';
 import { z } from 'zod';
 import { Clock } from '../../../shared/application/clock.js';
 import { AppConfig } from '../../../shared/config/app-config.js';
@@ -14,6 +14,11 @@ const ALGORITHM = 'HS256';
 
 // The library accepts a token without `exp`, which would never expire.
 const claimsSchema = z.object({ sub: z.uuid(), exp: z.number() });
+
+// Expired and not-yet-valid tokens are subclasses. The library parses the payload before it checks the
+// signature and lets the SyntaxError out, so anyone can cause one: it is a bad token, not our fault.
+const isTokenError = (error: unknown): boolean =>
+  error instanceof JsonWebTokenError || error instanceof SyntaxError;
 
 @Injectable()
 export class JwtAccessTokenService extends AccessTokenService {
@@ -55,7 +60,10 @@ export class JwtAccessTokenService extends AccessTokenService {
         audience,
         clockTimestamp: this.nowInSeconds(),
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        if (isTokenError(error)) throw new InvalidAccessTokenError();
+        throw error;
+      });
     const parsed = claimsSchema.safeParse(claims);
     if (!parsed.success) throw new InvalidAccessTokenError();
     return { id: parsed.data.sub };
