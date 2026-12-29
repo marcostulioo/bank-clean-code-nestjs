@@ -30,6 +30,9 @@ describe('architecture boundaries', () => {
     ['contract-is-framework-free', 'contract-is-framework-free'],
     ['http-not-infra', 'http-not-infra'],
     ['infra-not-http', 'infra-not-http'],
+    ['http-not-database', 'database-only-from-infra'],
+    ['http-not-generated-client', 'database-only-from-infra'],
+    ['module-root-not-database', 'database-only-from-infra'],
     ['modules-only-through-public-files', 'modules-only-through-public-files'],
     ['shared-domain-is-pure', 'shared-domain-is-pure'],
     ['shared-application-is-framework-free', 'shared-application-is-framework-free'],
@@ -54,6 +57,7 @@ describe('architecture boundaries', () => {
     'http-uses-index-is-allowed',
     'application-uses-contract-is-allowed',
     'app-through-index-is-allowed',
+    'infra-uses-database-is-allowed',
   ])('fixture %s is accepted', async (fixture) => {
     expect(await violationsIn(resolve(fixtures, fixture))).toEqual([]);
   });

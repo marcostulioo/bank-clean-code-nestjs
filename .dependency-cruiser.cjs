@@ -97,6 +97,14 @@ module.exports = {
       to: { path: '^src/modules/[^/]+/http/' },
     },
     {
+      name: 'database-only-from-infra',
+      comment:
+        'In a module only infra reaches the database: a controller with PrismaService could write to any table and skip the use case. Module files and index.ts count too, or they could hand it over.',
+      severity: 'error',
+      from: { path: '^src/modules/[^/]+/(http/|[^/]+\\.ts$)' },
+      to: { path: '^src/(shared/database|generated)/' },
+    },
+    {
       name: 'modules-only-through-public-files',
       comment: 'A module is reachable from outside only through its index.ts or contract.ts.',
       severity: 'error',
