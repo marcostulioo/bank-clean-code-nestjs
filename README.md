@@ -279,3 +279,7 @@ The full reasoning is in [the design document](docs/superpowers/specs/2026-12-28
 
 **Next:** a shared store for the rate limit, a cleanup job for old tokens and keys, pagination of the
 account list, and metrics.
+
+## License
+
+[MIT](LICENSE)

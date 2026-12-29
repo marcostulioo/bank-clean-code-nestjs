@@ -74,5 +74,6 @@
     "typed-rest-client": {
       "qs": "^6.17.2"
     }
-  }
+  },
+  "license": "MIT"
 }
