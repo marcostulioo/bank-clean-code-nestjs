@@ -9,7 +9,7 @@ import { ProblemDetailsFilter } from './shared/http/problem-details.filter.js';
 import { requestIdMiddleware } from './shared/http/request-id.js';
 import { createValidationPipe } from './shared/http/zod-types.js';
 
-export const BODY_LIMIT = '100kb';
+const BODY_LIMIT = '100kb';
 
 // Shared by main.ts and the e2e tests so both run the same HTTP stack.
 export function createHttpAdapter(config: AppConfig): NodeAdapter {

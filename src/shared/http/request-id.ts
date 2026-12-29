@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-export const REQUEST_ID_HEADER = 'X-Request-Id';
+const REQUEST_ID_HEADER = 'X-Request-Id';
 
 // A client-supplied id ends up in logs and response headers, so only a safe, bounded shape is kept.
 const VALID_REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-export function resolveRequestId(incoming: string | string[] | undefined): string {
+function resolveRequestId(incoming: string | string[] | undefined): string {
   return typeof incoming === 'string' && VALID_REQUEST_ID.test(incoming) ? incoming : randomUUID();
 }
 
