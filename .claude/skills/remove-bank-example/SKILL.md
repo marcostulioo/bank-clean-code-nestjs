@@ -60,8 +60,9 @@ money routes. Bring them back from git history when a feature needs them.
    echo 'smoke passed'
    ```
 6. Documents. Rewrite `README.md` for the new project: what it is, how to run it, how to test it.
-   The current text is the original assignment and a clone URL. Delete the folder `docs/superpowers`:
-   it records the design of the boilerplate, bank included. In `AGENTS.md` delete the section "Bank
+   Keep the sections that still hold (running it, environment variables, tests, working with an agent,
+   the known limits of auth and the database) and drop the rest. Delete the folders `docs/images`
+   (screenshots of the bank) and `docs/superpowers`: it records the design of the boilerplate, bank included. In `AGENTS.md` delete the section "Bank
    example rules" (it is the last one) and the bullet of this recipe in "Recipes". In
    `.claude/skills/new-use-case/SKILL.md` delete the numbered step that starts with "Bank example"
    and renumber the step after it. Then delete this recipe: `rm -r .claude/skills/remove-bank-example`.
