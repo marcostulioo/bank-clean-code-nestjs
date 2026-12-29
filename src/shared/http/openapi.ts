@@ -9,14 +9,14 @@ import {
 import type { AppConfig } from '../config/app-config.js';
 import type { ProblemDetails } from './problem-details.js';
 
+// Shown under every route, so it is an error that almost any of them can answer.
 const PROBLEM_EXAMPLE: ProblemDetails = {
   type: 'about:blank',
-  title: 'Bad Request',
-  status: 400,
-  code: 'VALIDATION_FAILED',
-  detail: 'Request validation failed',
+  title: 'Too Many Requests',
+  status: 429,
+  code: 'TOO_MANY_REQUESTS',
+  detail: 'Too many requests, try again later',
   requestId: '2f1c8a54-6f0e-4b43-9d0a-51b7c3e0a9d2',
-  errors: [{ path: 'email', message: 'must be a valid email address' }],
 };
 
 const PROBLEM_SCHEMA: SchemaObject = {
