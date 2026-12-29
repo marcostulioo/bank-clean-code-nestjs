@@ -468,6 +468,32 @@ describe('transactions', () => {
     });
   });
 
+  it.each([
+    ['deposits', 'deposit'],
+    ['withdrawals', 'withdrawal'],
+    ['transfers', 'transfer'],
+  ])('documents what %s answers with its own type and an example', async (route, type) => {
+    const res = await request(testApp.app.getHttpServer()).get('/docs-json').expect(200);
+    const { paths } = res.body as { paths: Record<string, { post: { responses: object } }> };
+    const example = {
+      type,
+      amountInCents: 2_500,
+      balanceAfterInCents: 7_500,
+      // Only a transfer has another side.
+      counterpartyAccountId: type === 'transfer' ? (expect.any(String) as string) : null,
+    };
+
+    expect(paths[`/v1/accounts/{id}/${route}`]?.post.responses).toMatchObject({
+      201: {
+        content: {
+          'application/json': {
+            schema: { properties: { type: { enum: [type] } }, example },
+          },
+        },
+      },
+    });
+  });
+
   describe('the ledger in the database', () => {
     it.each([
       'UPDATE ledger_entries SET amount_cents = 1',

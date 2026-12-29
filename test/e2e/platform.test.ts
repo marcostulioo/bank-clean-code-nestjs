@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Module, Post } from '@nestjs/common';
+import type { OpenAPIObject, OperationObject, SchemaObject } from '@nestjs/swagger';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -466,6 +467,43 @@ describe('platform', () => {
           },
         },
       });
+    });
+
+    it('documents the error body on every operation, also on one that says nothing about it', async () => {
+      await boot();
+      const document = (await http().get('/docs-json')).body as OpenAPIObject;
+      const operations = Object.entries(document.paths).flatMap(([path, item]) =>
+        Object.entries(item).map(([method, operation]) => ({
+          name: `${method} ${path}`,
+          responses: (operation as OperationObject).responses,
+        })),
+      );
+
+      expect(operations.map(({ name }) => name)).toEqual(
+        expect.arrayContaining(['get /v1/probe', 'post /v1/auth/login', 'get /health/ready']),
+      );
+      for (const { name, responses } of operations) {
+        expect(responses['default'], name).toEqual({
+          description: expect.stringMatching(/\S/) as string,
+          content: {
+            'application/problem+json': {
+              schema: { $ref: '#/components/schemas/ProblemDetails' },
+            },
+          },
+        });
+      }
+    });
+
+    it('describes the error body as the API sends it', async () => {
+      await boot();
+      const document = (await http().get('/docs-json')).body as OpenAPIObject;
+      const schema = document.components?.schemas?.['ProblemDetails'] as SchemaObject;
+      const invalid = (await http().post('/v1/probe/echo').send({ name: '' })).body as object;
+      const conflict = (await http().get('/v1/probe/conflict')).body as object;
+
+      // `errors` comes only with a failed validation; every other field is always there.
+      expect(Object.keys(schema.properties ?? {}).sort()).toEqual(Object.keys(invalid).sort());
+      expect(schema.required?.toSorted()).toEqual(Object.keys(conflict).sort());
     });
 
     it('serves the health routes outside versioning', async () => {

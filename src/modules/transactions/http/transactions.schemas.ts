@@ -9,12 +9,15 @@ const amountInCents = z
   .int()
   .min(Number(MIN_OPERATION_CENTS))
   .max(Number(MAX_OPERATION_CENTS))
-  .meta({ example: 1_000 });
+  .meta({ example: 2_500 });
 
 export const amountBodySchema = z.strictObject({ amountInCents });
 
+const EXAMPLE_ACCOUNT = '9e72f5ce-6807-4a3c-876c-2972c998cbbd';
+const EXAMPLE_DESTINATION = '8e2223cf-71e7-4dc0-b00d-1e934b25a3ac';
+
 export const transferBodySchema = z.strictObject({
-  destinationAccountId: accountIdSchema,
+  destinationAccountId: accountIdSchema.meta({ example: EXAMPLE_DESTINATION }),
   amountInCents,
 });
 
@@ -62,9 +65,10 @@ export const statementQuerySchema = z.strictObject({
 });
 
 const type = z.enum(['deposit', 'withdrawal', 'transfer']);
-const balanceAfterInCents = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
+// Without an example the documentation shows the largest value allowed.
+const balanceAfterInCents = z.int().min(0).max(Number.MAX_SAFE_INTEGER).meta({ example: 7_500 });
 
-export const movementResponseSchema = z.object({
+const movementResponseSchema = z.object({
   transactionId: z.uuid(),
   type,
   accountId: z.uuid(),
@@ -73,6 +77,24 @@ export const movementResponseSchema = z.object({
   counterpartyAccountId: z.uuid().nullable(),
   createdAt: z.iso.datetime(),
 });
+
+/** The documented response of one money route: the shape they share, with the route's own type. */
+const documentedMovement = (own: z.infer<typeof type>, counterpartyAccountId: string | null) =>
+  movementResponseSchema.extend({ type: z.literal(own) }).meta({
+    example: {
+      transactionId: 'f375b547-b155-45ef-b41f-b72fcc9e7904',
+      type: own,
+      accountId: EXAMPLE_ACCOUNT,
+      amountInCents: 2_500,
+      balanceAfterInCents: 7_500,
+      counterpartyAccountId,
+      createdAt: '2026-12-28T21:40:33.730Z',
+    } satisfies MovementResponse,
+  });
+
+export const depositResponseSchema = documentedMovement('deposit', null);
+export const withdrawalResponseSchema = documentedMovement('withdrawal', null);
+export const transferResponseSchema = documentedMovement('transfer', EXAMPLE_DESTINATION);
 
 export const statementResponseSchema = z.object({
   items: z.array(

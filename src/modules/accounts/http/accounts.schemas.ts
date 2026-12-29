@@ -11,7 +11,7 @@ export const accountResponseSchema = z.object({
   id: z.uuid(),
   status: z.enum(['open', 'closed']),
   // Exact: a balance never passes Number.MAX_SAFE_INTEGER, which the entity and the database enforce.
-  balanceInCents: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  balanceInCents: z.int().min(0).max(Number.MAX_SAFE_INTEGER).meta({ example: 7_500 }),
   createdAt: z.iso.datetime(),
   closedAt: z.iso.datetime().nullable(),
 });

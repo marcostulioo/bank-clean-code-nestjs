@@ -22,11 +22,13 @@ import {
   type StatementResponse,
   type TransferBody,
   amountBodySchema,
+  depositResponseSchema,
   encodeCursor,
-  movementResponseSchema,
   statementQuerySchema,
   statementResponseSchema,
   transferBodySchema,
+  transferResponseSchema,
+  withdrawalResponseSchema,
 } from './transactions.schemas.js';
 
 // No `@Public()`: every route needs a token, and `:id` must be an account of the caller.
@@ -43,7 +45,7 @@ export class TransactionsController {
 
   @Post('deposits')
   @ApiIdempotencyKey()
-  @ApiCreatedResponse({ standardSchema: movementResponseSchema })
+  @ApiCreatedResponse({ standardSchema: depositResponseSchema })
   postDeposit(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', { schema: accountIdSchema }) accountId: string,
@@ -64,7 +66,7 @@ export class TransactionsController {
 
   @Post('withdrawals')
   @ApiIdempotencyKey()
-  @ApiCreatedResponse({ standardSchema: movementResponseSchema })
+  @ApiCreatedResponse({ standardSchema: withdrawalResponseSchema })
   postWithdrawal(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', { schema: accountIdSchema }) accountId: string,
@@ -85,7 +87,7 @@ export class TransactionsController {
 
   @Post('transfers')
   @ApiIdempotencyKey()
-  @ApiCreatedResponse({ standardSchema: movementResponseSchema })
+  @ApiCreatedResponse({ standardSchema: transferResponseSchema })
   postTransfer(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', { schema: accountIdSchema }) accountId: string,
