@@ -52,7 +52,7 @@ scripts/smoke.sh
 
 This starts PostgreSQL, applies the migrations and serves the API on <http://localhost:3000>. The smoke
 test registers a user, moves money between two accounts and checks the balances. Compose runs the API
-in production mode, so `/docs` is off here.
+in production mode, so `/docs` is off here, unless `.env` has `OPENAPI_ENABLED=true`.
 
 ### Option 2: only the database in Docker
 
@@ -65,27 +65,35 @@ npm run db:deploy
 npm run start:dev
 ```
 
-To stop either one: `docker compose down`. Add `--volumes` to delete the data too.
+Recent versions of npm end `npm ci` with `allow-scripts` warnings. They are harmless here.
+
+To stop, press Ctrl-C in the development server of option 2, then run `docker compose down` for the
+containers of either option. Add `--volumes` to delete the data too.
 
 ### When something does not start
 
 - **Port 5432 is taken:** change `DB_PORT` in `.env`, and the port inside `DATABASE_URL` with it.
-- **Port 3000 is taken:** change `API_PORT` for option 1, or `PORT` for option 2.
+- **Port 3000 is taken:** change `API_PORT` for option 1, or `PORT` for option 2. The smoke test then needs
+  the address: `scripts/smoke.sh http://127.0.0.1:<port>`.
 - **"Authentication failed" after changing `POSTGRES_PASSWORD`:** PostgreSQL applies the password only
   when its volume is first created. `docker compose down --volumes` starts again, without the data.
 
 ### Environment variables
 
 The API reads them once at startup and refuses to start when one is invalid.
-[`.env.example`](.env.example) explains each in detail.
+[`.env.example`](.env.example) explains each in detail. Both options read them from `.env`, except that
+option 1 sets `DATABASE_URL`, `NODE_ENV` and `PORT` itself, in [`compose.yaml`](compose.yaml).
+
+<details>
+<summary>All variables and their defaults</summary>
 
 | Variable                                   | Default                        | Purpose                                                |
 | ------------------------------------------ | ------------------------------ | ------------------------------------------------------ |
 | `DATABASE_URL`                             | required                       | PostgreSQL 17 or later                                 |
 | `JWT_SECRET`                               | required                       | At least 32 characters; known placeholders are refused |
 | `JWT_ISSUER`, `JWT_AUDIENCE`               | `bank-api`, `bank-api-clients` | Checked in every access token                          |
-| `JWT_ACCESS_TTL_SECONDS`                   | `900`                          | Lifetime of an access token                            |
-| `REFRESH_TTL_SECONDS`                      | `604800`                       | Lifetime of a refresh token                            |
+| `JWT_ACCESS_TTL_SECONDS`                   | `900`                          | Lifetime of an access token, at most 1 day             |
+| `REFRESH_TTL_SECONDS`                      | `604800`                       | Lifetime of a refresh token, at most 1 year            |
 | `RATE_LIMIT_MAX`, `RATE_LIMIT_TTL_SECONDS` | `100`, `60`                    | Requests per IP in each window                         |
 | `AUTH_RATE_LIMIT_MAX`                      | `5`                            | The same, for login and for register                   |
 | `CORS_ORIGINS`                             | none                           | Exact origins, separated by commas                     |
@@ -94,9 +102,7 @@ The API reads them once at startup and refuses to start when one is invalid.
 | `NODE_ENV`, `PORT`, `LOG_LEVEL`            | `development`, `3000`, `info`  |                                                        |
 | `POSTGRES_PASSWORD`, `DB_PORT`, `API_PORT` | set by setup, `5432`, `3000`   | Read only by Compose                                   |
 
-In option 1 the API container receives only `JWT_SECRET`, `LOG_LEVEL`, `CORS_ORIGINS` and
-`TRUST_PROXY` from this list. The others are set in [`compose.yaml`](compose.yaml) or keep their
-defaults.
+</details>
 
 ## Architecture
 
@@ -118,6 +124,7 @@ flowchart LR
 
 - `domain` and `application` import no framework, no database client and no npm package.
 - `http` and `infra` never import each other. The module file connects them.
+- In a module, only `infra` reaches the database.
 - A module is reached only through its `index.ts` or `contract.ts`.
 
 [dependency-cruiser](.dependency-cruiser.cjs) fails the build when one of these is broken, and
@@ -176,14 +183,16 @@ smoke test and, on pull requests, mutation testing. It has not run on GitHub yet
 
 ## What version 1 got wrong
 
-Version 1 is kept in the git tag `v1`. Its 73 tests passed with 100% coverage, and all 73 still pass with
-both of its balance checks removed. These defects were measured by calling it, and each one is now a test:
+Version 1 is kept in the git tag `v1`. Its 73 tests passed with 100% coverage. With both of its balance
+checks removed, all 73 still pass. Only the coverage threshold complains (99.25%), because the lines that
+raise the error can no longer be reached. These defects were measured by calling version 1, and each
+one is now a test:
 
 | In version 1                                                                 | Now covered by                                                                                              |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | A transfer of a negative amount took 1000 from the receiver and answered 200 | [`answers 400 for an amount of %s on every route`](test/e2e/transactions.test.ts)                           |
 | A withdrawal of a negative amount created money                              | The same test, and [`refuses an amount of %s`](test/unit/modules/transactions/deposit-and-withdraw.test.ts) |
-| 20 deposits of 10 at the same time left a balance of 30                      | [`keeps every one of 20 concurrent deposits`](test/e2e/transactions.concurrency.test.ts)                    |
+| 20 deposits of 10 at the same time left between 10 and 30, not 200           | [`keeps every one of 20 concurrent deposits`](test/e2e/transactions.concurrency.test.ts)                    |
 | 10 withdrawals of the full balance at the same time all succeeded            | [`pays the full balance out once to 10 concurrent withdrawals`](test/e2e/transactions.concurrency.test.ts)  |
 | A failure in the middle of a transfer lost the amount                        | [`changes nothing when %s, and can be retried with its key`](test/e2e/transactions.test.ts)                 |
 
@@ -212,8 +221,16 @@ Read these before using it for something real.
 - A session has no maximum age: it lives as long as it is refreshed in time.
 - `TRUST_PROXY` refuses `/0`, but a list that adds up to every address, such as
   `0.0.0.0/1,128.0.0.0/1`, still lets each client choose the IP it is counted under.
+- Requests refused before routing, such as malformed JSON, are not rate limited. Limiting the volume of
+  traffic belongs to the proxy in front.
 - Two answers reveal something on purpose: register says that an email is taken, and a transfer says
-  that the destination account is closed or full.
+  that the destination account is closed or full. The statement cursor also reveals the global number
+  of entries.
+
+**The bank example**
+
+- `POST /v1/accounts/{id}/deposits` lets users credit their own account from nothing, because the example
+  has no payment provider.
 
 **Data growth**
 
@@ -225,8 +242,9 @@ Read these before using it for something real.
 - PostgreSQL 16 and earlier cannot run the migrations: the email constraint uses a collation added in 17.
 - PgBouncer refuses the connection by default, because the API sends `statement_timeout` and
   `idle_in_transaction_session_timeout` when it connects.
-- A money route that waits too long for the database answers 503 and can be retried. A plain read in
-  the same situation answers 500.
+- A money route that waits too long for a connection or a lock answers 503 and can be retried. A plain
+  read is not blocked by a row lock, but it answers 500 when it gets no connection within 10 s, or when
+  its statement is stuck for 9 s, for example behind a table lock.
 
 ## Working with an AI agent
 

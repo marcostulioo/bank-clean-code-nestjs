@@ -74,7 +74,8 @@ test/{unit,e2e,arch,support}
 1. `domain` imports only its own `domain` and `shared/domain`. No npm packages.
 2. `application` imports only `domain`, `application`, their `shared` counterparts and another
    module's `contract.ts`. No Nest, Prisma or Zod.
-3. `http` never imports `infra`, and `infra` never imports `http`.
+3. `http` never imports `infra`, and `infra` never imports `http`. In a module, only `infra` imports
+   `shared/database` or the generated Prisma client.
 4. A module exposes at most two files: `index.ts` (its Nest module and HTTP helpers) and
    `contract.ts` (framework-free: entities, ports and errors other use cases may build on).
    `contract.ts` re-exports only from its own `domain` and `application`.
@@ -93,7 +94,8 @@ classes wired in the module file through one typed helper.
 Domain errors carry a stable `code` and a `kind`; only the HTTP filter knows status codes.
 Responses are RFC 9457 `application/problem+json`:
 `{ type, title, status, code, detail, requestId, errors? }`. Unknown errors return 500 with a
-generic detail, and the cause goes only to the log.
+generic detail, and the cause goes only to the log. The OpenAPI document gives every operation a
+`default` response with this body, added after the document is built, so a new route cannot miss it.
 
 | kind | status |
 |---|---|
@@ -109,15 +111,16 @@ The 503 has the code `SERVICE_UNAVAILABLE` and a `Retry-After` header. It means 
 before its commit and that nothing was kept, so retrying is safe, and for the money routes the retry
 must send the same `Idempotency-Key`. A commit that fails without an answer is a 500 instead, because
 its outcome is unknown; there too, a retry with the same key is safe and settles it. The rule covers
-only waits inside a unit of work: a read outside one that waits too long still answers 500.
+only waits inside a unit of work. A read outside one still answers 500 when it gets no connection within
+10 s or its statement is stuck for 9 s, for example behind a table lock; a row lock does not block it.
 
 ### Auth
 
 - `POST /v1/auth/register`, `/login`, `/refresh`, `/logout`, `GET /v1/auth/me`.
 - Every route is private unless marked `@Public()`.
 - Argon2id (`m=19456, t=2, p=1`). Password 12 to 128 characters. Email trimmed and lowercased.
-- Access token: JWT HS256, 15 minutes, `iss` and `aud` checked, algorithm pinned.
-- Refresh token: 32 random bytes, only its SHA-256 is stored, 7 days, rotated on each use. Reusing
+- Access token: JWT HS256, 15 minutes (configurable up to 1 day), `iss` and `aud` checked, algorithm pinned.
+- Refresh token: 32 random bytes, only its SHA-256 is stored, 7 days (configurable up to 1 year), rotated on each use. Reusing
   a spent token revokes the whole family, and that revocation must be committed even though the
   request fails.
 - Login answers the same way, with the same work done, for unknown email and wrong password.
@@ -144,7 +147,8 @@ only waits inside a unit of work: a read outside one that waits too long still a
 - The ledger is append-only: one entry per side with the balance after it. For every account, the
   sum of entries equals the balance.
 - Statement: newest first, cursor pagination, `limit` 1 to 100, default 20.
-- Accepted trade-off: a transfer tells the sender when the destination account is closed or would
+- Accepted trade-off: a transfer tells the sender when the destination account is closed
+  (`DESTINATION_ACCOUNT_CLOSED`, while a closed source is `ACCOUNT_CLOSED`) or would
   pass the maximum balance. The sender needs an answer they can act on, and must already hold the id
   of that account to get it.
 
@@ -166,7 +170,8 @@ high volume should add a cleanup job with a retention period, longer than its cl
   more than one instance needs shared storage; this is documented.
 - Helmet, CORS closed unless origins are listed, 100 kB body limit, unknown body fields refused.
 - JSON logs with a request id (also returned as `X-Request-Id`), no passwords, tokens or
-  `Authorization`.
+  `Authorization`. The address logged is the one the rate limit counts. A request refused before the
+  request logger runs, such as one with malformed JSON, gets one line with its id, status and code.
 - `GET /health/live` and `GET /health/ready` (checks the database), outside versioning and rate limit.
 - Graceful shutdown. OpenAPI at `/docs`, off in production by default.
 

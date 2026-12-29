@@ -46,6 +46,7 @@ lists what they cannot see. Use a recipe for your task before editing.
 - A use case is a plain class with no decorator and one public method, `execute`. Register it in
   the module file with `provideUseCase(UseCase, [Token, ...])`.
 - A port exists only at a real boundary: database, hashing, tokens, clock. No interface for a use case.
+- Only a module's own `infra` queries its tables. Other modules go through its public contract.
 - Throw a `DomainError` subclass with a stable `code` and a `kind`. `KIND_STATUS` in
   `src/shared/http/problem-details.ts` maps a kind to a status.
 - Another user's resource answers 404, never 403: ids stay unconfirmed.
