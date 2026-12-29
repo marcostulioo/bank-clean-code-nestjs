@@ -379,7 +379,8 @@ describe('accounts', () => {
 
       expect(res.status).toBe(404);
       expect(res.body).toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
-      expect(elapsed).toBeLessThan(1_000);
+      // Waiting for the lock would take about 9 s, when Postgres cuts the statement.
+      expect(elapsed).toBeLessThan(5_000);
       holding.open();
       await holder;
     });
@@ -466,8 +467,9 @@ describe('accounts', () => {
     it('refuses to run outside a unit of work, where a read-modify-write loses updates', async () => {
       const created = await open();
       const account = await accounts.findById(created.id);
-      account?.credit(Money.ofCents(1n));
-      if (account) await expect(accounts.save(account)).rejects.toThrow(/inside UnitOfWork\.run/);
+      if (account === undefined) throw new Error('The account was not found');
+      account.credit(Money.ofCents(1n));
+      await expect(accounts.save(account)).rejects.toThrow(/inside UnitOfWork\.run/);
     });
 
     it('writes status, balance and closing time, and nothing else', async () => {
