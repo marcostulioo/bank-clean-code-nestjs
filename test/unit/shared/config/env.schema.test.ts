@@ -91,6 +91,18 @@ describe('parseEnv other validation', () => {
     expect(() => parseEnv({ JWT_SECRET: SECRET })).toThrow(/DATABASE_URL/);
   });
 
+  // Past the range of a date, the API would start and then fail every login.
+  it.each([
+    ['JWT_ACCESS_TTL_SECONDS', 86_400],
+    ['REFRESH_TTL_SECONDS', 31_536_000],
+  ])('accepts %s up to %i and refuses more', (name, max) => {
+    const config = parseEnv(validEnv({ [name]: String(max) }));
+    expect([config.jwt.accessTtlSeconds, config.refreshTtlSeconds]).toContain(max);
+    expect(() => parseEnv(validEnv({ [name]: String(max + 1) }))).toThrow(
+      new RegExp(`${name}: must be at most ${String(max)}`),
+    );
+  });
+
   it('refuses a wildcard CORS origin', () => {
     expect(() => parseEnv(validEnv({ CORS_ORIGINS: '*' }))).toThrow(/CORS_ORIGINS/);
     expect(() => parseEnv(validEnv({ CORS_ORIGINS: 'https://a.example.com,*' }))).toThrow(
@@ -120,6 +132,8 @@ describe('parseEnv other validation', () => {
     expect(() => parseEnv(validEnv({ TRUST_PROXY: '1' }))).toThrow(
       /TRUST_PROXY.*hop count.*addresses or subnets/s,
     );
+    // `true` is refused too, so the message must not send anyone there.
+    expect(() => parseEnv(validEnv({ TRUST_PROXY: '1' }))).not.toThrow(/\btrue\b/);
     expect(() => parseEnv(validEnv({ TRUST_PROXY: 'not an address' }))).toThrow(/TRUST_PROXY/);
   });
 

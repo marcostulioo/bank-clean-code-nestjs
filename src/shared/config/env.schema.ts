@@ -83,7 +83,7 @@ const trustProxy = z
       ctx.addIssue({
         code: 'custom',
         message:
-          'a hop count is not supported: the adapter would trust no proxy. Use true, or a list of addresses or subnets',
+          'a hop count is not supported: the adapter would trust no proxy. Use a list of addresses or subnets',
       });
       return z.NEVER;
     }
@@ -100,6 +100,8 @@ const trustProxy = z
   })
   .default(false);
 
+const DAY_SECONDS = 86_400;
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: integer(3000, 1, 65_535),
@@ -107,8 +109,10 @@ const envSchema = z.object({
   JWT_SECRET: jwtSecret,
   JWT_ISSUER: z.string().min(1).default('bank-api'),
   JWT_AUDIENCE: z.string().min(1).default('bank-api-clients'),
-  JWT_ACCESS_TTL_SECONDS: integer(900, 1),
-  REFRESH_TTL_SECONDS: integer(604_800, 1),
+  // An access token cannot be revoked, so a long one defeats logout.
+  JWT_ACCESS_TTL_SECONDS: integer(900, 1, DAY_SECONDS),
+  // Far past a year the expiry is no longer a valid date, and every login would fail.
+  REFRESH_TTL_SECONDS: integer(604_800, 1, 365 * DAY_SECONDS),
   CORS_ORIGINS: corsOrigins,
   TRUST_PROXY: trustProxy,
   RATE_LIMIT_MAX: integer(100, 1),
